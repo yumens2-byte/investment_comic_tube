@@ -1,0 +1,102 @@
+# 황소 vs 곰 데일리 쇼츠 — Drive → YouTube 예약 발행 브릿지 (신규)
+# [활성화 방법] 이 파일은 PR 검토용 사본이다. GitHub App 연결에 workflows 권한이 없어
+#   .github/workflows/ 경로로는 직접 푸시할 수 없었다. 저장소 관리자가 이 파일을
+#   .github/workflows/bullbear_publish.yml 로 이동(내용 그대로)하면 워크플로가 활성화된다.
+#
+# 근거: work/bull-bear-shorts/design-v2.0.md §6-1(방안 1 A1) · §6-5(중복·이중과금 방지) · §2-4(수정 범위)
+#   - 신규 파일 2개(워크플로 1 + scripts/bullbear_publish.py 1)만 추가한다. 기존 파일 수정 0줄.
+#   - workflow_dispatch 전용(스케줄·push 트리거 없음) — 다른 라인(pipeline.yml·cast_t3.yml)과 독립.
+#   - 피클이 Drive BullBear_Inbox 에 올린 mp4(file_id 또는 mp4_url)와 meta(meta_id 또는 meta_json)를
+#     받아 기존 YOUTUBE_REFRESH_TOKEN(src.publisher.get_youtube_service, 무수정)으로
+#     private + publishAt 예약 업로드만 한다. publishAt 이 없으면 스크립트가 업로드 전 중단한다.
+#   - 업로드 결과 불명 시에는 원장을 unknown 으로 남기고 실패한다(재업로드 금지 — 사람 확인).
+#   - 브릿지 측 2차 원장(artifacts/bullbear/ledger.json)은 Actions cache 로 실행 간 보존한다.
+#     정본 원장은 피클 워크스페이스의 work/bull-bear-shorts/ledger/{YYYY-MM}.jsonl 이다.
+#
+# 사용 예 (피클 → GitHub): gh workflow run bullbear_publish.yml -f file_id=<mp4_id> -f meta_id=<meta_id>
+# 검증만: gh workflow run bullbear_publish.yml -f file_id=... -f meta_id=... -f dry_run=true
+
+name: bullbear-publish
+
+"on":
+  workflow_dispatch:
+    inputs:
+      file_id:
+        description: "Drive mp4 파일 ID (EDT_Shorts_Production/BullBear_Inbox, 공개 읽기 링크)"
+        required: false
+        type: string
+        default: ""
+      mp4_url:
+        description: "mp4 직접 https 다운로드 URL (file_id 대체)"
+        required: false
+        type: string
+        default: ""
+      meta_id:
+        description: "Drive meta.json 파일 ID"
+        required: false
+        type: string
+        default: ""
+      meta_json:
+        description: "meta.json 내용 직접 전달 (meta_id 대체)"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "true 면 다운로드·해시·메타·중복 검증만 수행(업로드 없음)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bullbear-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install --no-cache-dir -r requirements.txt
+
+      - name: Restore bridge ledger (실행 간 중복 발행 차단)
+        uses: actions/cache/restore@v4
+        with:
+          path: artifacts/bullbear/ledger.json
+          key: bullbear-ledger-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            bullbear-ledger-
+
+      - name: Publish scheduled short (private + publishAt)
+        id: publish
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          BULLBEAR_FILE_ID: ${{ inputs.file_id }}
+          BULLBEAR_MP4_URL: ${{ inputs.mp4_url }}
+          BULLBEAR_META_ID: ${{ inputs.meta_id }}
+          BULLBEAR_META_JSON: ${{ inputs.meta_json }}
+          BULLBEAR_DRY_RUN: ${{ inputs.dry_run }}
+          BULLBEAR_LEDGER_PATH: artifacts/bullbear/ledger.json
+        run: |
+          python scripts/bullbear_publish.py
+
+      - name: Save bridge ledger
+        if: always() && hashFiles('artifacts/bullbear/ledger.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: artifacts/bullbear/ledger.json
+          key: bullbear-ledger-${{ github.run_id }}-${{ github.run_attempt }}
