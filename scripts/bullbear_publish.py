@@ -9,7 +9,8 @@
     1. publishAt 누락·형식 오류·과거 시각 → 업로드 전 중단 (즉시 공개 사고 방지).
     2. 항상 privacyStatus=private 로만 넣는다. meta 가 public/unlisted 를 요청하면 중단.
     3. meta.sha256(필수)과 내려받은 mp4 의 SHA-256 이 다르면 중단. 50MB 상한 초과 시 중단.
-    4. 같은 run_date( KST 공개일 )의 원장 기록이 이미 있으면(업로드 착수 이력 포함) 즉시 실패.
+    4. 같은 원장 키( run_date, reupload_tag 지정 시 `run_date#tag` )의 원장 기록이 이미 있으면
+       (업로드 착수 이력 포함) 즉시 실패.
     5. 업로드 착수 후 예외·응답 video_id 누락은 '결과 불명'으로 기록하고 **재업로드 금지**
        (원장을 unknown 으로 남기고 비정상 종료 → 사람이 YouTube Studio 에서 확인).
 
@@ -20,7 +21,14 @@
 meta.json 계약(필수 키)
     title(str, ≤100자), publish_at(RFC3339, 미래 시각, 예 "2026-12-17T00:00:00Z" = 09:00 KST),
     sha256(hex64, mp4 해시). 선택: description, tags(list[str]), category_id(기본 "27"),
-    size(byte), run_date(YYYY-MM-DD, KST 공개일 · 없으면 publish_at 에서 계산).
+    size(byte), run_date(YYYY-MM-DD, KST 공개일 · 없으면 publish_at 에서 계산),
+    reupload_tag(영숫자/하이픈/언더스코어 1~16자).
+
+reupload_tag (같은 공개일 재업로드)
+    같은 run_date 의 정상 발행을 중복 차단하는 규칙은 그대로 두고, 사람이 명시적으로
+    재업로드를 지시한 경우에만 meta 에 reupload_tag 를 넣어 원장 키를
+    `{run_date}#{reupload_tag}` 로 분리한다. 태그가 없으면 원장 키는 예전과 100% 동일하게
+    run_date 이므로 자동 스케줄의 중복 차단은 바뀌지 않는다.
 
 종료 코드
     0 성공(또는 dry_run 통과) / 2 발행 차단(검증·중복) / 3 업로드 결과 불명 / 1 기타 오류.
@@ -45,7 +53,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 MAX_BYTES = 50 * 1024 * 1024
 MAX_META_BYTES = 1024 * 1024
 KST = ZoneInfo("Asia/Seoul")
@@ -57,6 +65,7 @@ DRIVE_DOWNLOAD_URL = "https://drive.google.com/uc?export=download&confirm=t&id={
 _FILE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_REUPLOAD_TAG_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
 _PUBLISH_AT_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
 )
@@ -177,6 +186,12 @@ def validate_meta(meta: dict, *, now: datetime | None = None) -> dict:
     if not _DATE_RE.fullmatch(run_date):
         raise BridgeError("meta.run_date 형식 오류(YYYY-MM-DD)")
 
+    reupload_tag = str(meta.get("reupload_tag") or "").strip()
+    if reupload_tag and not _REUPLOAD_TAG_RE.fullmatch(reupload_tag):
+        raise BridgeError("meta.reupload_tag 형식 오류(영숫자/하이픈/언더스코어 1~16자)")
+    # 태그가 없으면 예전과 같은 run_date 키 — 자동 스케줄 중복 차단 유지
+    ledger_key = f"{run_date}#{reupload_tag}" if reupload_tag else run_date
+
     description = meta.get("description") or ""
     if not isinstance(description, str):
         raise BridgeError("meta.description 은 문자열이어야 합니다")
@@ -205,6 +220,8 @@ def validate_meta(meta: dict, *, now: datetime | None = None) -> dict:
         "sha256": sha256,
         "size": size,
         "run_date": run_date,
+        "reupload_tag": reupload_tag or None,
+        "ledger_key": ledger_key,
     }
 
 
@@ -357,9 +374,10 @@ def publish(
     raw_meta = resolve_meta(meta_json=meta_json, meta_id=meta_id, session=session)
     meta = validate_meta(raw_meta, now=now)
     run_date = meta["run_date"]
+    ledger_key = meta["ledger_key"]
 
     ledger = load_ledger(ledger_path)
-    check_not_published(ledger, run_date)
+    check_not_published(ledger, ledger_key)
 
     url = resolve_video_url(file_id=file_id, mp4_url=mp4_url)
     with tempfile.TemporaryDirectory(prefix="bullbear_bridge_") as tmp:
@@ -374,6 +392,7 @@ def publish(
             return {
                 "status": "dry_run",
                 "run_date": run_date,
+                "ledger_key": ledger_key,
                 "publish_at": meta["publish_at"],
                 "title": meta["title"],
                 "size": info["size"],
@@ -386,7 +405,7 @@ def publish(
 
         youtube = youtube_service if youtube_service is not None else _get_youtube()
         started_at = datetime.now(timezone.utc).isoformat()
-        ledger[run_date] = {
+        ledger[ledger_key] = {
             "status": "uploading",
             "video_id": None,
             "publish_at": meta["publish_at"],
@@ -397,7 +416,7 @@ def publish(
         try:
             video_id = upload_scheduled(youtube, video_path, body, media_factory=media_factory)
         except UploadOutcomeUnknown as exc:
-            ledger[run_date] = {
+            ledger[ledger_key] = {
                 "status": "unknown",
                 "video_id": None,
                 "publish_at": meta["publish_at"],
@@ -407,7 +426,7 @@ def publish(
             }
             save_ledger(ledger_path, ledger)
             raise
-        ledger[run_date] = {
+        ledger[ledger_key] = {
             "status": "uploaded",
             "video_id": video_id,
             "publish_at": meta["publish_at"],
@@ -423,6 +442,7 @@ def publish(
         return {
             "status": "uploaded",
             "run_date": run_date,
+            "ledger_key": ledger_key,
             "video_id": video_id,
             "publish_at": meta["publish_at"],
             "title": meta["title"],
@@ -434,7 +454,7 @@ def _write_github_outputs(result: dict, env: dict | None = None) -> None:
     out_path = env.get("GITHUB_OUTPUT")
     if out_path:
         with open(out_path, "a", encoding="utf-8") as fh:
-            for key in ("status", "video_id", "publish_at", "run_date"):
+            for key in ("status", "video_id", "publish_at", "run_date", "ledger_key"):
                 value = str(result.get(key) or "")
                 if value and "\n" not in value:
                     fh.write(f"{key}={value}\n")
@@ -444,6 +464,7 @@ def _write_github_outputs(result: dict, env: dict | None = None) -> None:
             "### 황소 vs 곰 브릿지 결과",
             f"- 상태: `{result.get('status')}`",
             f"- 공개일(KST): `{result.get('run_date')}`",
+            f"- 원장 키: `{result.get('ledger_key') or result.get('run_date')}`",
             f"- publishAt: `{result.get('publish_at')}`",
         ]
         if result.get("video_id"):

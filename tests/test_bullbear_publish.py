@@ -349,6 +349,95 @@ class PublishFlowTest(unittest.TestCase):
             self.assertFalse(ledger_path.exists())
 
 
+class ReuploadTagTest(unittest.TestCase):
+    """reupload_tag — 같은 공개일 재업로드를 원장 키 분리로만 허용한다."""
+
+    EXISTING = {
+        "2026-12-17": {
+            "status": "uploaded",
+            "video_id": "WRvf9vb67XI",
+            "publish_at": "2026-12-17T00:00:00Z",
+            "sha256": "0" * 64,
+        }
+    }
+
+    def _run(self, ledger_path, meta, youtube, *, session=None, dry_run=False):
+        return bb.publish(
+            file_id="mp4FileId",
+            meta_json=json.dumps(meta),
+            ledger_path=ledger_path,
+            dry_run=dry_run,
+            youtube_service=youtube,
+            session=session or _ok_session(),
+            now=NOW,
+            media_factory=lambda p: object(),
+        )
+
+    def _ledger(self, tmp):
+        path = Path(tmp) / "artifacts/bullbear/ledger.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(self.EXISTING, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def test_validate_meta_builds_ledger_key(self):
+        plain = bb.validate_meta(_meta(), now=NOW)
+        self.assertIsNone(plain["reupload_tag"])
+        self.assertEqual(plain["ledger_key"], "2026-12-17")
+        tagged = bb.validate_meta(_meta(reupload_tag="v3"), now=NOW)
+        self.assertEqual(tagged["reupload_tag"], "v3")
+        self.assertEqual(tagged["ledger_key"], "2026-12-17#v3")
+        self.assertEqual(tagged["run_date"], "2026-12-17")
+        self.assertEqual(bb.validate_meta(_meta(reupload_tag="a_B-9"), now=NOW)["ledger_key"], "2026-12-17#a_B-9")
+        for bad in ("v3!", "가나다", "x" * 17, "a b", "v3#v4"):
+            with self.assertRaises(bb.BridgeError, msg=repr(bad)):
+                bb.validate_meta(_meta(reupload_tag=bad), now=NOW)
+
+    def test_tag_allows_upload_when_run_date_already_published(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger_path = self._ledger(tmp)
+            youtube = _FakeYouTube(_FakeRequest({"id": "V3VID"}))
+            result = self._run(ledger_path, _meta(reupload_tag="v3"), youtube)
+            self.assertEqual(result["status"], "uploaded")
+            self.assertEqual(result["video_id"], "V3VID")
+            self.assertEqual(result["run_date"], "2026-12-17")
+            self.assertEqual(result["ledger_key"], "2026-12-17#v3")
+            ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+            # 기존 run_date 기록은 그대로 보존된다
+            self.assertEqual(ledger["2026-12-17"]["video_id"], "WRvf9vb67XI")
+            self.assertEqual(ledger["2026-12-17#v3"]["status"], "uploaded")
+            self.assertEqual(ledger["2026-12-17#v3"]["video_id"], "V3VID")
+
+    def test_same_tag_twice_is_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger_path = self._ledger(tmp)
+            self._run(ledger_path, _meta(reupload_tag="v3"), _FakeYouTube(_FakeRequest({"id": "V3VID"})))
+            youtube2 = _FakeYouTube(_FakeRequest({"id": "NOPE"}))
+            with self.assertRaises(bb.DuplicatePublish):
+                self._run(ledger_path, _meta(reupload_tag="v3"), youtube2)
+            self.assertEqual(youtube2.videos().insert_calls, [])
+
+    def test_without_tag_still_blocked_before_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger_path = self._ledger(tmp)
+            session = _ok_session()
+            youtube = _FakeYouTube(_FakeRequest({"id": "NOPE"}))
+            with self.assertRaises(bb.DuplicatePublish):
+                self._run(ledger_path, _meta(), youtube, session=session)
+            self.assertEqual(session.calls, [])
+            self.assertEqual(youtube.videos().insert_calls, [])
+            self.assertEqual(json.loads(ledger_path.read_text(encoding="utf-8")), self.EXISTING)
+
+    def test_tag_dry_run_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger_path = self._ledger(tmp)
+            result = self._run(
+                ledger_path, _meta(reupload_tag="v3"), _FakeYouTube(_FakeRequest({"id": "VID"})), dry_run=True
+            )
+            self.assertEqual(result["status"], "dry_run")
+            self.assertEqual(result["ledger_key"], "2026-12-17#v3")
+            self.assertEqual(json.loads(ledger_path.read_text(encoding="utf-8")), self.EXISTING)
+
+
 class CliAndOutputsTest(unittest.TestCase):
     def test_write_github_outputs(self):
         with tempfile.TemporaryDirectory() as tmp:
