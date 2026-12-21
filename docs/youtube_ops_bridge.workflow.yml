@@ -1,0 +1,188 @@
+# YouTube 운영 브릿지 — 재생목록 4종 · 썸네일 · 고정댓글 CTA · 주간 Analytics (신규, 수동 전용)
+#
+# [활성화 방법] 이 파일은 PR 검토용 스테이징 사본이다. GitHub App 연결에 workflows 권한이 없어
+#   .github/workflows/ 경로로는 직접 푸시할 수 없다(황소 vs 곰 브릿지 PR #32 와 같은 방식).
+#   저장소 관리자가 이 파일을 .github/workflows/youtube_ops_bridge.yml 로 이동(내용 그대로)하면
+#   워크플로가 활성화된다.
+#
+# 원칙
+#   - 신규 파일만 추가한다. 기존 운영 코드(src/publisher.py · scripts/bullbear_publish.py ·
+#     scripts/collect_performance.py · scripts/issue_youtube_token.py) 수정 0줄.
+#   - workflow_dispatch 전용(스케줄·push 트리거 없음). dry_run=true 면 쓰기 호출 0회.
+#   - 새 Secret 없음 — 기존 YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET / YOUTUBE_REFRESH_TOKEN 만 쓴다.
+#   - 토큰 값은 로그·아티팩트에 남기지 않는다.
+#
+# 사용 예
+#   gh workflow run youtube_ops_bridge.yml -f action=probe
+#   gh workflow run youtube_ops_bridge.yml -f action=playlists -f dry_run=true
+#   gh workflow run youtube_ops_bridge.yml -f action=playlists
+#   gh workflow run youtube_ops_bridge.yml -f action=sync -f series=bullbear \
+#     -f video_ids=myAJuz_5g_s,y6FptMuTbWE,adUv3Obsjxs \
+#     -f thumbnail=docs/thumbnails/thumb_bullbear_1280x720.jpg -f with_comment=true -f dry_run=true
+#   gh workflow run youtube_ops_bridge.yml -f action=analytics -f days=7
+#
+# 종료 코드: 0 성공 / 1 오류 / 2 입력·차단 / 4 권한·동의 필요(스코프 부족 또는 채널 휴대전화 인증)
+
+name: youtube-ops-bridge
+
+"on":
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "실행할 작업"
+        required: true
+        type: choice
+        default: probe
+        options:
+          - probe
+          - playlists
+          - add-to-playlist
+          - set-thumbnail
+          - comment
+          - sync
+          - analytics
+      series:
+        description: "시리즈 슬러그 (bullbear / marketbrief / marketcomic / longform)"
+        required: false
+        type: choice
+        default: bullbear
+        options:
+          - bullbear
+          - marketbrief
+          - marketcomic
+          - longform
+      video_ids:
+        description: "영상 ID 목록 (쉼표 구분)"
+        required: false
+        type: string
+        default: ""
+      thumbnail:
+        description: "썸네일 https URL 또는 저장소 경로 (예: docs/thumbnails/thumb_bullbear_1280x720.jpg)"
+        required: false
+        type: string
+        default: ""
+      playlist_url:
+        description: "CTA 문안에 넣을 재생목록 URL (비우면 재생목록 이름으로 안내)"
+        required: false
+        type: string
+        default: ""
+      comment_text:
+        description: "comment 작업에서 preset 대신 쓸 직접 문안"
+        required: false
+        type: string
+        default: ""
+      with_comment:
+        description: "sync 시 CTA 댓글도 작성"
+        required: false
+        type: boolean
+        default: false
+      days:
+        description: "analytics 기간(일, 기본 7)"
+        required: false
+        type: number
+        default: 7
+      start_date:
+        description: "analytics 시작일 YYYY-MM-DD (선택, end_date 와 함께)"
+        required: false
+        type: string
+        default: ""
+      end_date:
+        description: "analytics 종료일 YYYY-MM-DD (선택)"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "true 면 조회·검증만 하고 쓰기 호출은 하지 않는다"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: youtube-ops-bridge
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install --no-cache-dir -r requirements.txt
+
+      - name: Run YouTube ops bridge
+        id: bridge
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          INPUT_ACTION: ${{ inputs.action }}
+          INPUT_SERIES: ${{ inputs.series }}
+          INPUT_VIDEO_IDS: ${{ inputs.video_ids }}
+          INPUT_THUMBNAIL: ${{ inputs.thumbnail }}
+          INPUT_PLAYLIST_URL: ${{ inputs.playlist_url }}
+          INPUT_COMMENT_TEXT: ${{ inputs.comment_text }}
+          INPUT_WITH_COMMENT: ${{ inputs.with_comment }}
+          INPUT_DAYS: ${{ inputs.days }}
+          INPUT_START_DATE: ${{ inputs.start_date }}
+          INPUT_END_DATE: ${{ inputs.end_date }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=("$INPUT_ACTION")
+          case "$INPUT_ACTION" in
+            probe) ;;
+            playlists)
+              [ "$INPUT_DRY_RUN" = "true" ] && args+=(--dry-run) ;;
+            add-to-playlist)
+              args+=(--series "$INPUT_SERIES" --video-ids "$INPUT_VIDEO_IDS")
+              [ "$INPUT_DRY_RUN" = "true" ] && args+=(--dry-run) ;;
+            set-thumbnail)
+              args+=(--video-ids "$INPUT_VIDEO_IDS")
+              case "$INPUT_THUMBNAIL" in
+                https://*) args+=(--thumbnail-url "$INPUT_THUMBNAIL") ;;
+                "") ;;
+                *) args+=(--thumbnail-path "$INPUT_THUMBNAIL") ;;
+              esac
+              [ "$INPUT_DRY_RUN" = "true" ] && args+=(--dry-run) ;;
+            comment)
+              args+=(--series "$INPUT_SERIES" --video-ids "$INPUT_VIDEO_IDS")
+              [ -n "$INPUT_PLAYLIST_URL" ] && args+=(--playlist-url "$INPUT_PLAYLIST_URL")
+              [ -n "$INPUT_COMMENT_TEXT" ] && args+=(--text "$INPUT_COMMENT_TEXT")
+              [ "$INPUT_DRY_RUN" = "true" ] && args+=(--dry-run) ;;
+            sync)
+              args+=(--series "$INPUT_SERIES" --video-ids "$INPUT_VIDEO_IDS")
+              [ -n "$INPUT_PLAYLIST_URL" ] && args+=(--playlist-url "$INPUT_PLAYLIST_URL")
+              case "$INPUT_THUMBNAIL" in
+                https://*) args+=(--thumbnail-url "$INPUT_THUMBNAIL") ;;
+                "") ;;
+                *) args+=(--thumbnail-path "$INPUT_THUMBNAIL") ;;
+              esac
+              [ "$INPUT_WITH_COMMENT" = "true" ] && args+=(--with-comment)
+              [ "$INPUT_DRY_RUN" = "true" ] && args+=(--dry-run) ;;
+            analytics)
+              args+=(--days "$INPUT_DAYS")
+              [ -n "$INPUT_START_DATE" ] && args+=(--start-date "$INPUT_START_DATE" --end-date "$INPUT_END_DATE") ;;
+          esac
+          echo "실행: python scripts/youtube_ops_bridge.py ${args[*]}"
+          python scripts/youtube_ops_bridge.py "${args[@]}"
+
+      - name: Upload ops artifacts
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: youtube-ops-${{ github.run_id }}
+          path: artifacts/youtube_ops/
+          retention-days: 14
+          if-no-files-found: warn
