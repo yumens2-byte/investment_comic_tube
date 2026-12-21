@@ -20,10 +20,10 @@ import os
 import re
 import shutil
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 
-VERSION = "1.2.0"  # DN2026_0113: 본 예약 + 예비 예약 2개 cron 계약 (1.1.0 DN2026_0092)
+VERSION = "1.3.0"  # 1.3.0: runtime_freshness 주말·미장 휴장일 제외(거래일 기준 경과) (1.2.0 DN2026_0113)
 
 WORKFLOW_PATH = Path(".github/workflows/pipeline.yml")
 
@@ -66,6 +66,10 @@ SESSION_SETTLE_MINUTES = 75  # src.collector.SESSION_SETTLE_DELAY 와 같은 값
 SESSION_STALE_HOURS = 18
 
 
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def _new_session_available_at(observed_date: str, now: datetime | None = None):
     """observed_date 이후 처음 마감된 NYSE 세션의 '데이터 사용 가능' 시각(UTC).
 
@@ -74,7 +78,7 @@ def _new_session_available_at(observed_date: str, now: datetime | None = None):
     import exchange_calendars as xcals
     import pandas as pd
 
-    now = now or datetime.now(timezone.utc)
+    now = now or _utcnow()
     calendar = xcals.get_calendar("XNYS")
     start = pd.Timestamp(observed_date) + pd.Timedelta(days=1)
     end = pd.Timestamp(now.date())
@@ -85,6 +89,39 @@ def _new_session_available_at(observed_date: str, now: datetime | None = None):
         if ready <= now:
             return ready
     return None
+
+
+def _trading_elapsed(ready: datetime, now: datetime) -> timedelta:
+    """ready 이후 지나간 '거래일' 시간 -- 뉴욕 날짜(ET) 기준 XNYS 비거래일(주말·휴장일)은 제외.
+
+    2026-12-21 오탐: 금요일 세션 데이터가 나온 뒤 주말 동안은 새 거래 세션이 없어 발행이
+    스킵되는 게 정상인데, 벽시계 시간(57.7h)으로 재면 SESSION_STALE_HOURS 를 넘겨 FAIL 이 됐다.
+    비거래일은 경과에서 빼서 주말·휴장 중에는 신선도 시계가 멈추게 한다. 평일에는 벽시계와
+    같으므로, 평일에 하루 이상 발행이 밀리면 기존처럼 FAIL 로 잡힌다.
+    """
+    if now <= ready:
+        return timedelta(0)
+    from zoneinfo import ZoneInfo
+
+    import exchange_calendars as xcals
+    import pandas as pd
+
+    et = ZoneInfo("America/New_York")
+    calendar = xcals.get_calendar("XNYS")
+    start = ready.astimezone(et)
+    end = now.astimezone(et)
+    total = timedelta(0)
+    day = start.date()
+    while day <= end.date():
+        if calendar.is_session(pd.Timestamp(day)):
+            day_start = datetime.combine(day, time.min, tzinfo=et)
+            next_day_start = datetime.combine(day + timedelta(days=1), time.min, tzinfo=et)
+            seg_start = max(start, day_start)
+            seg_end = min(end, next_day_start)
+            if seg_end > seg_start:
+                total += seg_end - seg_start
+        day += timedelta(days=1)
+    return total
 
 # 검증이 반드시 엄격 모드로 배포돼야 한다. 완화 모드로 배포되면
 # 지표가 비어도 근거 없는 콘텐츠가 발행된다.
@@ -353,23 +390,27 @@ def check_runtime_health(r: Report) -> None:
     session_checked = False
     if observed:
         try:
-            ready = _new_session_available_at(observed)
+            now = _utcnow()
+            ready = _new_session_available_at(observed, now=now)
             session_checked = True
             if ready is None:
                 r.ok("runtime_freshness", f"최신 회차 세션 {observed} 이후 새 미국 거래 세션 없음 -- 휴장 스킵 정상")
             else:
-                waited = datetime.now(timezone.utc) - ready
+                wall = now - ready
+                # 주말·미국 휴장일은 새 세션이 없어 발행을 스킵하므로 거래일 기준으로 잰다
+                waited = _trading_elapsed(ready, now)
+                detail = (f"거래일 기준 {waited.total_seconds() / 3600:.1f}시간"
+                          f"(벽시계 {wall.total_seconds() / 3600:.1f}시간) (최신 회차 세션 {observed})")
                 if waited > timedelta(hours=SESSION_STALE_HOURS):
-                    r.fail("runtime_freshness", f"새 세션 데이터가 나온 지 {waited.total_seconds() / 3600:.1f}시간째 미발행 "
-                                                f"(최신 회차 세션 {observed}) -- 스케줄 미동작 의심")
+                    r.fail("runtime_freshness", f"새 세션 데이터가 나온 지 {detail}째 미발행 -- 스케줄 미동작 의심")
                 else:
-                    r.ok("runtime_freshness", f"새 세션 대기 {waited.total_seconds() / 3600:.1f}시간 (최신 회차 세션 {observed})")
+                    r.ok("runtime_freshness", f"새 세션 대기 {detail}")
         except Exception as e:  # noqa: BLE001 -- 달력 실패 시 기존 updated_at 기준으로 폴백
             r.warn("runtime_session_calendar", f"거래 달력 조회 실패({type(e).__name__}) -- updated_at 기준 판정")
     if updated and not session_checked:
         try:
             ts = datetime.fromisoformat(str(updated).replace("Z", "+00:00"))
-            age = datetime.now(timezone.utc) - ts
+            age = _utcnow() - ts
             if age > timedelta(hours=RUNTIME_STALE_HOURS):
                 r.fail("runtime_freshness", f"최신 회차가 {age.total_seconds() / 3600:.1f}시간 전 -- 스케줄 미동작 의심")
             else:
