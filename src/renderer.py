@@ -412,10 +412,13 @@ def _outro_cache_path(cover: str, logo: str | None) -> Path | None:
         return None
     digest = hashlib.sha256()
     for p in (cover, logo or ""):
-        digest.update(p.encode("utf-8"))
-        if p and os.path.exists(p):
-            st = os.stat(p)
-            digest.update(f":{st.st_size}:{int(st.st_mtime)}".encode("utf-8"))
+        digest.update(os.path.basename(p).encode("utf-8"))
+        digest.update(b"\0")
+        if p and os.path.isfile(p):
+            with open(p, "rb") as f:
+                while chunk := f.read(65536):
+                    digest.update(chunk)
+        digest.update(b"\0")
     digest.update(
         f"|{OUTRO_DURATION_SEC}|{OUTRO_ZOOM_SPEED}|{OUTRO_MAX_ZOOM}|"
         f"{LOGO_WIDTH_RATIO}|{LOGO_MARGIN_PX}|{LOGO_CHROMA_KEY}".encode("utf-8")
@@ -606,7 +609,7 @@ def _normalize_audio(video_path: str, ffmpeg_log: Path) -> None:
         "-af", (
             f"loudnorm=I={LOUDNORM_TARGET_I}:TP={LOUDNORM_TRUE_PEAK}:LRA={LOUDNORM_LRA}"
         ),
-        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+        "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-b:a", "192k",
         normalized,
     ]
     try:
@@ -642,7 +645,7 @@ def _apply_bgm_and_normalize(video_path: str, bgm_path: str, ffmpeg_log: Path) -
         "-filter_complex",
         f"[1:a]volume=0.18[bg];[0:a][bg]amix=inputs=2:duration=first:dropout_transition=0,{loudnorm}[aout]",
         "-map", "0:v:0", "-map", "[aout]",
-        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+        "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-b:a", "192k",
         out_path,
     ]
     try:

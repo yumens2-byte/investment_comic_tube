@@ -230,19 +230,39 @@ class RendererOptimizationTest(unittest.TestCase):
             ok = _apply_bgm_and_normalize(str(vid), str(bgm), Path(d) / "ff.log")
             self.assertTrue(ok)
             self.assertEqual(run_ff.call_count, 1)
-            fc = run_ff.call_args.args[0][run_ff.call_args.args[0].index("-filter_complex") + 1]
+            cmd = run_ff.call_args.args[0]
+            fc = cmd[cmd.index("-filter_complex") + 1]
             self.assertIn("amix=", fc)
             self.assertIn("loudnorm=", fc)
+            self.assertEqual(cmd[cmd.index("-ar") + 1], "48000")
             self.assertEqual(vid.read_bytes(), b"mixed_norm")
 
     @patch("src.renderer._run_ffmpeg")
-    def test_outro_cache_skips_second_ffmpeg_encode(self, run_ff):
+    def test_normalize_audio_sets_48khz_sample_rate(self, run_ff):
+        from src.renderer import _normalize_audio
+
+        with tempfile.TemporaryDirectory() as d:
+            vid = Path(d) / "out.mp4"
+            vid.write_bytes(b"orig")
+
+            def fake_run(cmd, _log, append=False):
+                Path(cmd[-1]).write_bytes(b"norm")
+
+            run_ff.side_effect = fake_run
+            _normalize_audio(str(vid), Path(d) / "ff.log")
+            cmd = run_ff.call_args.args[0]
+            self.assertEqual(cmd[cmd.index("-ar") + 1], "48000")
+            self.assertEqual(vid.read_bytes(), b"norm")
+
+    @patch("src.renderer._run_ffmpeg")
+    def test_outro_cache_skips_second_ffmpeg_encode_across_mtime_change(self, run_ff):
         from src.renderer import _render_outro_segment
 
         with tempfile.TemporaryDirectory() as d:
             brand = Path(d) / "brand"
             brand.mkdir()
-            (brand / "cover.png").write_bytes(b"fake-cover")
+            cover = brand / "cover.png"
+            cover.write_bytes(b"fake-cover")
             cache_dir = Path(d) / "cache"
 
             def fake_run(cmd, _log, append=False):
@@ -252,10 +272,17 @@ class RendererOptimizationTest(unittest.TestCase):
             with patch.dict(os.environ, {"BRAND_DIR": str(brand), "OUTRO_CACHE_DIR": str(cache_dir)}):
                 seg1 = Path(d) / "outro1.mp4"
                 seg2 = Path(d) / "outro2.mp4"
+                seg3 = Path(d) / "outro3.mp4"
                 self.assertTrue(_render_outro_segment(seg1, Path(d) / "ff.log", append=True))
+                # 새 CI 러너 checkout 처럼 mtime 이 바뀌어도 파일 내용이 같으면 캐시 히트해야 한다
+                os.utime(cover, (1700000000, 1700000000))
                 self.assertTrue(_render_outro_segment(seg2, Path(d) / "ff.log", append=True))
                 self.assertEqual(run_ff.call_count, 1)
                 self.assertEqual(seg2.read_bytes(), b"encoded-outro")
+                # 파일 내용이 실제로 바뀌면 캐시가 무효화되고 재렌더링해야 한다
+                cover.write_bytes(b"updated-cover")
+                self.assertTrue(_render_outro_segment(seg3, Path(d) / "ff.log", append=True))
+                self.assertEqual(run_ff.call_count, 2)
 
     @patch("src.renderer._concat_segments")
     @patch("src.renderer._render_outro_segment", return_value=False)
