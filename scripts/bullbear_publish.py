@@ -75,6 +75,17 @@ EXIT_ERROR = 1
 EXIT_BLOCKED = 2
 EXIT_UNKNOWN = 3
 
+# 업로드 API 오류 본문을 로그에 남길 때의 상한·마스킹 규칙
+MAX_ERROR_BODY_CHARS = 400
+_REDACTED = "[REDACTED]"
+_BEARER_RE = re.compile(r"(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]+)")
+_SECRET_KV_RE = re.compile(
+    r"(?i)([\"']?)(access_token|refresh_token|id_token|client_secret|api_key)"
+    r"([\"']?\s*[=:]\s*[\"']?)([^\s\"'&,;}]+)"
+)
+# OAuth 토큰·API 키·JWT 처럼 길게 이어진 토큰 유사 문자열
+_LONG_TOKEN_RE = re.compile(r"[A-Za-z0-9_\-./+=]{24,}")
+
 
 class BridgeError(RuntimeError):
     """발행 전 단계에서 확인된 차단 사유 (사람이 읽을 수 있는 메시지)."""
@@ -291,6 +302,77 @@ def _default_media_factory(video_path: str):
     return MediaFileUpload(str(video_path), mimetype="video/mp4", resumable=True, chunksize=1024 * 1024)
 
 
+def sanitize_error_text(text) -> str:
+    """오류 본문 문자열에서 토큰·시크릿류를 마스킹한다 (로그 출력 전용)."""
+    try:
+        if isinstance(text, (bytes, bytearray)):
+            text = bytes(text).decode("utf-8", errors="replace")
+        elif not isinstance(text, str):
+            text = str(text)
+    except Exception:  # noqa: BLE001
+        return ""
+    text = _BEARER_RE.sub(lambda m: m.group(1) + _REDACTED, text)
+    text = _SECRET_KV_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}{_REDACTED}", text)
+    text = _LONG_TOKEN_RE.sub(_REDACTED, text)
+    return text
+
+
+def extract_api_error_detail(exc) -> str:
+    """HttpError/ResumableUploadError 등 resp·content 를 가진 예외에서 안전한 오류 요약을 뽑는다.
+
+    resp.status 와 content(JSON error.errors[0].reason / error.message, 없으면 본문 앞 400자)를
+    사용하고, 토큰류는 마스킹한다. 추출 자체가 실패해도 예외를 던지지 않아 원래 예외 흐름을
+    깨지 않는다. resp·content 가 없는 일반 예외는 빈 문자열을 돌려준다.
+    """
+    try:
+        resp = getattr(exc, "resp", None)
+        content = getattr(exc, "content", None)
+        if resp is None and content is None:
+            return ""
+        status = None
+        if resp is not None:
+            status = getattr(resp, "status", None)
+            if status is None:
+                status = getattr(resp, "status_code", None)
+        if isinstance(content, (bytes, bytearray)):
+            body_text = bytes(content).decode("utf-8", errors="replace")
+        elif isinstance(content, str):
+            body_text = content
+        else:
+            body_text = ""
+        reason = ""
+        message = ""
+        if body_text.strip():
+            try:
+                payload = json.loads(body_text)
+            except (ValueError, TypeError):
+                payload = None
+            if isinstance(payload, dict):
+                err = payload.get("error")
+                if isinstance(err, dict):
+                    if isinstance(err.get("message"), str):
+                        message = err["message"]
+                    errors = err.get("errors")
+                    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+                        if isinstance(errors[0].get("reason"), str):
+                            reason = errors[0]["reason"]
+                elif isinstance(err, str):
+                    message = err
+        parts = []
+        if status is not None:
+            parts.append(f"HTTP {status}")
+        if reason:
+            parts.append(f"reason={sanitize_error_text(reason)}")
+        if message:
+            parts.append(f"message={sanitize_error_text(message)[:MAX_ERROR_BODY_CHARS]}")
+        if not reason and not message and body_text.strip():
+            snippet = sanitize_error_text(body_text.strip())[:MAX_ERROR_BODY_CHARS]
+            parts.append(f"body={snippet}")
+        return " · ".join(parts)[: MAX_ERROR_BODY_CHARS * 2]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def upload_scheduled(youtube, video_path: str | Path, body: dict, *, media_factory=None) -> str:
     """private + publishAt 예약 업로드 1회. 착수 후 예외는 결과 불명(재업로드 금지)."""
     status = (body or {}).get("status") or {}
@@ -303,8 +385,10 @@ def upload_scheduled(youtube, video_path: str | Path, body: dict, *, media_facto
         while response is None:
             _progress, response = request.next_chunk()
     except Exception as exc:  # noqa: BLE001
+        detail = extract_api_error_detail(exc)
+        suffix = f" | API 오류: {detail}" if detail else ""
         raise UploadOutcomeUnknown(
-            f"업로드 착수 후 예외({type(exc).__name__}) — 결과 불명, 재업로드 금지. YouTube Studio 확인 필요"
+            f"업로드 착수 후 예외({type(exc).__name__}) — 결과 불명, 재업로드 금지. YouTube Studio 확인 필요{suffix}"
         ) from exc
     video_id = (response or {}).get("id") if isinstance(response, dict) else None
     if not video_id:
@@ -518,7 +602,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[bullbear-bridge] 발행 차단: {exc}", file=sys.stderr)
         return EXIT_BLOCKED
     except Exception as exc:  # noqa: BLE001
-        print(f"[bullbear-bridge] 오류: {type(exc).__name__}: {exc}", file=sys.stderr)
+        detail = extract_api_error_detail(exc)
+        suffix = f" | API 오류: {detail}" if detail else ""
+        print(f"[bullbear-bridge] 오류: {type(exc).__name__}: {exc}{suffix}", file=sys.stderr)
         return EXIT_ERROR
     _write_github_outputs(result)
     print(json.dumps(result, ensure_ascii=False))
