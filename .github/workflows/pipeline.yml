@@ -93,7 +93,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: artifacts/cache
-          key: edt-outro-cache-${{ hashFiles('assets/brand/**') }}
+          key: edt-outro-cache-v2-${{ hashFiles('assets/brand/**') }}
 
       - name: Run production-path video pilot
         if: steps.preflight.outputs.should_run == 'true' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'video-pilot' || inputs.mode == 'daily-video-pilot' || inputs.mode == 'goc-video-pilot' || inputs.mode == 'production-video-pilot')
