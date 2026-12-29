@@ -8,7 +8,7 @@ from src.session_crypto import session_cipher
 from src.pipeline_control import ControlError
 
 URL = 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status'
-CHUNK = 1024 * 1024
+CHUNK = 8 * 1024 * 1024  # 8MB (256KB 배수): 16MB 쇼츠 업로드 시 RPC 왕복을 32회→4회로 축소
 
 
 def upload(youtube, path, body, control, episode_id=None):

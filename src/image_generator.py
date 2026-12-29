@@ -13,8 +13,12 @@ from __future__ import annotations
 
 from src.pipeline_control import generate as guarded_generate, current, ControlError, make_client
 
+import concurrent.futures
+import contextvars
+import hashlib
 import logging
 import os
+import threading
 from pathlib import Path
 
 from src.characters import HERO_APPEARANCE, get_villain_appearance
@@ -23,6 +27,17 @@ from src.quota import is_quota_exhausted
 logger = logging.getLogger(__name__)
 
 IMAGE_MODEL = "gemini-3.1-flash-image"
+IMAGE_LITE_MODEL = "gemini-3.1-flash-lite-image"
+DEFAULT_IMAGE_SIZE = "1K"
+
+# 비용 절감 A안: 4슬롯 EDT 기본 구성에서 핵심 컷(0=훅 클로즈업, 3=클라이맥스 대결)은
+# 고품질 IMAGE_MODEL, 보조 컷(1=빌런 위협, 2=히어로 등장)은 IMAGE_LITE_MODEL 을 사용한다.
+EDT_SLOT_MODELS = (
+    IMAGE_MODEL,
+    IMAGE_LITE_MODEL,
+    IMAGE_LITE_MODEL,
+    IMAGE_MODEL,
+)
 
 # 비용 통제: 비트 수와 무관하게 생성할 이미지 장수. renderer 가 비트에 재사용한다.
 DEFAULT_IMAGE_COUNT = int(os.getenv("IMAGE_COUNT", "3"))
@@ -32,6 +47,27 @@ DEFAULT_IMAGE_COUNT = int(os.getenv("IMAGE_COUNT", "3"))
 # 파일이 없으면 텍스트 프롬프트만으로 생성한다(기존 동작 유지).
 # 주의: 참조 이미지는 입력 토큰이 추가 과금된다(이미지당 약 1120토큰).
 REFERENCE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def _scene_omits_hero(scene: str | None) -> bool:
+    """장면 지시문이 히어로 미등장을 명시하면(예: 슬롯 1 빌런 단독 컷) 레퍼런스 첨부를 생략한다."""
+    return bool(scene and "not visible" in scene.lower())
+
+
+def _resolve_slot_model(
+    idx: int,
+    total: int,
+    track: str | None,
+    model_name: str | None,
+    slot_models: list[str] | tuple[str, ...] | None,
+) -> str:
+    if model_name:
+        return model_name
+    if slot_models and idx < len(slot_models) and slot_models[idx]:
+        return slot_models[idx]
+    if track != "GOC" and total == len(EDT_SLOT_MODELS):
+        return EDT_SLOT_MODELS[idx]
+    return IMAGE_MODEL
 
 
 def _load_reference_images(reference_dir: str | None = None) -> list[tuple[bytes, str]]:
@@ -69,12 +105,14 @@ def _build_prompt(script_data: dict, scene: str | None = None, has_reference: bo
             "Preserve the reference's equipment and left/right arrangement; do not invent a weapon."
         )
         scene_line = f"Scene to depict from GOC's protective perspective: {scene or 'GOC assesses market risk.'} "
+    elif _scene_omits_hero(scene):
+        hero = ""
     else:
-        hero = HERO_APPEARANCE
+        hero = HERO_APPEARANCE + " "
     return (
         "Vertical 9:16 comic-style illustration for a financial-market story "
         "called 'EDT Universe'. "
-        f"{hero} "
+        f"{hero}"
         f"{get_villain_appearance(villain)} "
         f"{scene_line}"
         f"Theme: {theme}. "
@@ -86,7 +124,7 @@ def _build_prompt(script_data: dict, scene: str | None = None, has_reference: bo
             if has_reference
             else ""
         )
-        + 
+        +
         "CRITICAL: the image must contain absolutely NO text, NO letters, NO words, "
         "NO numbers, NO captions, NO speech bubbles, NO signage, NO watermarks and "
         "NO logos of any kind, in any language. Purely visual illustration only. "
@@ -115,6 +153,7 @@ def generate_scene_images(
     count: int = 2,
     model_name: str | None = None,
     image_size: str | None = None,
+    slot_models: list[str] | tuple[str, ...] | None = None,
 ) -> tuple[list[str | None], str | None]:
     """비트별 장면 이미지를 생성해 (경로 목록, 실패 사유) 를 반환한다.
 
@@ -141,7 +180,8 @@ def generate_scene_images(
     client = (genai.Client(api_key=api_key, http_options=types.HttpOptions(
         retry_options=types.HttpRetryOptions(attempts=1))) if model_name else
         (make_client(api_key) if current() else genai.Client(api_key=api_key)))
-    if script_data.get("track") == "GOC":
+    track = script_data.get("track")
+    if track == "GOC":
         ref_dir = Path(os.getenv("GOC_REFERENCE_DIR", "assets/reference/goc"))
         references = _load_reference_images(str(ref_dir))
         if not references:
@@ -153,63 +193,92 @@ def generate_scene_images(
 
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    effective_size = image_size or DEFAULT_IMAGE_SIZE
 
-    paths: list[str | None] = []
-    last_error: str | None = None
+    paths: list[str | None] = [None] * total
+    errors: list[str | None] = [None] * total
+    quota_aborted = threading.Event()
 
-    for idx, scene in enumerate(scene_list):
+    def _generate_one(idx: int, scene: str | None) -> None:
+        if quota_aborted.is_set():
+            errors[idx] = "quota_exhausted"
+            return
         from src.asset_store import restore, save
-        asset_inputs = {"script": script_data, "scene": scene, "model": model_name or IMAGE_MODEL,
-                        "size": image_size, "references": [__import__('hashlib').sha256(data).hexdigest() for data, _ in references]}
+        slot_model = _resolve_slot_model(idx, total, track, model_name, slot_models)
+        slot_refs = [] if (track != "GOC" and _scene_omits_hero(scene)) else references
+        asset_inputs = {
+            "script": script_data,
+            "scene": scene,
+            "model": slot_model,
+            "size": effective_size,
+            "references": [hashlib.sha256(data).hexdigest() for data, _ in slot_refs],
+        }
         asset_path = out_dir / f"scene_{idx}.png"
         if restore("image", idx, asset_inputs, asset_path):
-            paths.append(str(asset_path))
-            continue
-        prompt = _build_prompt(script_data, scene, bool(references))
+            paths[idx] = str(asset_path)
+            return
+        prompt = _build_prompt(script_data, scene, bool(slot_refs))
         contents: list = [
-            types.Part.from_bytes(data=data, mime_type=mime) for data, mime in references
+            types.Part.from_bytes(data=data, mime_type=mime) for data, mime in slot_refs
         ]
         contents.append(prompt)
         try:
-            kwargs = {"model": model_name or IMAGE_MODEL, "contents": contents}
-            if image_size:
-                kwargs["config"] = types.GenerateContentConfig(response_modalities=["IMAGE"],
-                    image_config=types.ImageConfig(aspect_ratio="9:16", image_size=image_size))
-            response = guarded_generate(client, "image", idx,**kwargs)
+            kwargs = {
+                "model": slot_model,
+                "contents": contents,
+                "config": types.GenerateContentConfig(
+                    response_modalities=["IMAGE"],
+                    image_config=types.ImageConfig(aspect_ratio="9:16", image_size=effective_size),
+                ),
+            }
+            response = guarded_generate(client, "image", idx, **kwargs)
             image_bytes = _extract_image_bytes(response)
         except ControlError:
             raise
         except Exception as e:  # noqa: BLE001 - 외부 API 실패는 렌더링 폴백으로 흡수
-            last_error = f"{type(e).__name__}"
-            logger.warning("image_generation_call_failed index=%s reason=%s: %s", idx, last_error, e)
-            paths.append(None)
+            err = f"{type(e).__name__}"
+            logger.warning("image_generation_call_failed index=%s model=%s reason=%s: %s", idx, slot_model, err, e)
             if is_quota_exhausted(e):
-                # 한도 소진은 재시도해도 회복되지 않는다. 남은 호출을 즉시 포기한다.
-                last_error = "quota_exhausted"
+                quota_aborted.set()
+                errors[idx] = "quota_exhausted"
                 logger.warning("image_generation_aborted reason=quota_exhausted remaining=%s", total - idx - 1)
-                paths.extend([None] * (total - idx - 1))
-                break
-            continue
+            else:
+                errors[idx] = err
+            return
 
         if not image_bytes:
-            last_error = "no_inline_image_in_response"
-            logger.warning("image_generation_empty index=%s", idx)
-            paths.append(None)
-            continue
+            errors[idx] = "no_inline_image_in_response"
+            logger.warning("image_generation_empty index=%s model=%s", idx, slot_model)
+            return
 
-        path = out_dir / f"scene_{idx}.png"
-        path.write_bytes(image_bytes[0])
+        asset_path.write_bytes(image_bytes[0])
         if current():
             from src.content_quality import validate_image_assets
-            validate_image_assets([str(path)], expected_slots=1)
-        save("image", idx, asset_inputs, path)
-        paths.append(str(path))
+            validate_image_assets([str(asset_path)], expected_slots=1)
+        save("image", idx, asset_inputs, asset_path)
+        paths[idx] = str(asset_path)
+
+    # 슬롯 0은 먼저 실행해 한도 소진(429) 시 남은 호출을 즉시 차단한다(fail-fast).
+    if total > 0:
+        _generate_one(0, scene_list[0])
+    if total > 1 and not quota_aborted.is_set():
+        workers = min(3, total - 1)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [
+                pool.submit(contextvars.copy_context().run, _generate_one, idx, scene_list[idx])
+                for idx in range(1, total)
+            ]
+            for fut in futures:
+                fut.result()
 
     ok_count = sum(1 for p in paths if p)
-    logger.info("image_generation_finished count=%s total=%s model=%s", ok_count, total, model_name or IMAGE_MODEL)
+    models_used = sorted({_resolve_slot_model(i, total, track, model_name, slot_models) for i in range(total)})
+    logger.info("image_generation_finished count=%s total=%s models=%s size=%s",
+                ok_count, total, ",".join(models_used), effective_size)
 
     if ok_count == 0:
-        return paths, f"image:{last_error or 'unknown'}"
+        last_error = "quota_exhausted" if quota_aborted.is_set() else next((e for e in reversed(errors) if e), "unknown")
+        return paths, f"image:{last_error}"
     if ok_count < total:
         return paths, f"image:partial_{ok_count}of{total}"
     return paths, None

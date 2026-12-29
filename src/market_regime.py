@@ -52,7 +52,7 @@ def _rate_pressure_score(market_data: dict) -> float:
 
 
 def _volatility_score(market_data: dict) -> float:
-    """변동성. VIX 절대 수준과 이평 대비 급등을 함께 본다."""
+    """변동성. VIX 절대 수준과 이평 대비 급등, 당일 VIX 스파이크를 함께 본다."""
     score = 0.0
     vix_close = _get(market_data, "VIX", "close")
     if vix_close is not None:
@@ -63,6 +63,10 @@ def _volatility_score(market_data: dict) -> float:
     if vix_dev is not None:
         score += vix_dev * 0.8
 
+    vix_change = _get(market_data, "VIX", "change_pct")
+    if vix_change is not None and vix_change >= 3.0:
+        score += vix_change * 0.6
+
     # 지수 급락은 변동성 축으로 흡수한다
     for key in ("NASDAQ", "SPX"):
         change = _get(market_data, key, "change_pct")
@@ -72,7 +76,18 @@ def _volatility_score(market_data: dict) -> float:
 
 
 def _momentum_score(market_data: dict) -> float:
-    """상승 모멘텀. 지수 상승과 이평 상회 정도."""
+    """상승 모멘텀. 지수 상승과 이평 상회 정도.
+
+    당일 양대 지수(NASDAQ·SPX)가 모두 하락한 날(예: Ep.86 VIX +4.12%, 나스닥 -0.38%)에는
+    20일 이평 상회 편차(dev_pct)만으로 Bull Brute('돌파 매수')가 선정되지 않도록 감쇠한다.
+    """
+    nasdaq_chg = _get(market_data, "NASDAQ", "change_pct")
+    spx_chg = _get(market_data, "SPX", "change_pct")
+    both_red = (
+        nasdaq_chg is not None and spx_chg is not None and nasdaq_chg < 0 and spx_chg < 0
+    )
+    dev_weight = 0.35 if both_red else 1.0
+
     score = 0.0
     for key in ("NASDAQ", "SPX"):
         change = _get(market_data, key, "change_pct")
@@ -80,8 +95,40 @@ def _momentum_score(market_data: dict) -> float:
             score += change * 2.5
         dev = _get(market_data, key, "dev_pct")
         if dev is not None and dev > 0:
-            score += dev * 1.0
+            score += dev * dev_weight
     return score
+
+
+def select_theme(villain: str, market_data: dict) -> str:
+    """빌런과 당일 시장 방향을 조합해 모순 없는 세부 테마(9종)를 고른다."""
+    tnx_chg = _get(market_data, "TNX", "change_pct")
+    dxy_chg = _get(market_data, "DXY", "change_pct")
+    vix_close = _get(market_data, "VIX", "close")
+    nasdaq_chg = _get(market_data, "NASDAQ", "change_pct")
+    spx_chg = _get(market_data, "SPX", "change_pct")
+
+    if villain == VILLAIN_DEBT_TITAN:
+        if (tnx_chg is not None and tnx_chg > 0) and (spx_chg is not None and spx_chg < 0):
+            return "고금리 압박과 방어선 시험"
+        if dxy_chg is not None and dxy_chg >= 0.3:
+            return "강달러 공세와 긴축 경계"
+        return THEMES[VILLAIN_DEBT_TITAN]
+
+    if villain == VILLAIN_CHAOS_REAPER:
+        if vix_close is not None and vix_close >= 25.0:
+            return "공포지수 급등과 변동성 경보"
+        if (nasdaq_chg is not None and nasdaq_chg <= -1.5) or (spx_chg is not None and spx_chg <= -1.5):
+            return "지수 급락과 리스크 점검"
+        return THEMES[VILLAIN_CHAOS_REAPER]
+
+    if villain == VILLAIN_BULL_BRUTE:
+        if (nasdaq_chg is not None and nasdaq_chg < 0) and (spx_chg is not None and spx_chg < 0):
+            return "고점 숨 고르기와 추격 경계"
+        if (nasdaq_chg is not None and nasdaq_chg >= 1.5) or (spx_chg is not None and spx_chg >= 1.5):
+            return "강세 랠리와 과열 경계"
+        return THEMES[VILLAIN_BULL_BRUTE]
+
+    return THEMES.get(villain, "시장 흐름과 리스크 점검")
 
 
 # 같은 빌런이 이 횟수 이상 연속되면 2순위 빌런으로 강제 전환한다.
@@ -119,8 +166,9 @@ def select_villain(market_data: dict, prev_state: dict | None = None) -> tuple[s
         rotated_from = villain
         villain = ranked[1]
 
+    theme = select_theme(villain, market_data)
     logger.info(
-        "villain_scored villain=%s scores=%s rotated_from=%s",
-        villain, scores, rotated_from,
+        "villain_scored villain=%s theme=%s scores=%s rotated_from=%s",
+        villain, theme, scores, rotated_from,
     )
-    return villain, THEMES[villain], scores
+    return villain, theme, scores

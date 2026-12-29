@@ -137,3 +137,65 @@ def load_previous_views(client, collected_date) -> tuple[str | None, dict]:
         .execute()
     ).data or []
     return previous, {r["video_id"]: r.get("views") for r in rows}
+
+
+def fetch_top_hook_examples(limit: int = 3, client=None) -> list[dict]:
+    """최근 수집된 video_stats 상위 회차의 훅 유형·빌런 정보를 읽기 전용으로 반환한다.
+
+    DB 미설정·권한 부족·테이블 비어 있음 등 모든 오류는 빈 목록으로 흡수해
+    본 발행 파이프라인을 절대 막지 않는다(best-effort).
+    """
+    try:
+        if client is None:
+            from src.db_client import get_client
+            client = get_client()
+        latest = (
+            client.table(TABLE)
+            .select("collected_date")
+            .order("collected_date", desc=True)
+            .limit(1)
+            .execute()
+        ).data or []
+        if not latest:
+            return []
+        latest_date = latest[0]["collected_date"]
+        top_stats = (
+            client.table(TABLE)
+            .select("episode_no,views,likes")
+            .eq("collected_date", latest_date)
+            .order("views", desc=True)
+            .limit(max(limit * 2, 6))
+            .execute()
+        ).data or []
+        ep_nos = [r["episode_no"] for r in top_stats if r.get("episode_no") is not None]
+        if not ep_nos:
+            return []
+        episodes = (
+            client.table("episodes")
+            .select("episode_no,villain,story_state")
+            .in_("episode_no", ep_nos)
+            .execute()
+        ).data or []
+        by_ep = {row["episode_no"]: row for row in episodes}
+        results: list[dict] = []
+        for stat in top_stats:
+            ep = by_ep.get(stat.get("episode_no"))
+            if not ep:
+                continue
+            story_state = ep.get("story_state") or {}
+            hook_type = story_state.get("hook_type")
+            if not hook_type:
+                continue
+            results.append({
+                "episode_no": stat.get("episode_no"),
+                "villain": ep.get("villain"),
+                "hook_type": hook_type,
+                "ending_type": story_state.get("ending_type"),
+                "views": stat.get("views") or 0,
+            })
+            if len(results) >= limit:
+                break
+        return results
+    except Exception as exc:  # noqa: BLE001 -- 성과 피드백은 보조 정보
+        logger.debug("top_hook_feedback_skipped reason=%s", type(exc).__name__)
+        return []

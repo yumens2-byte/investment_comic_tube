@@ -28,16 +28,21 @@ TICKERS = {
     "DXY": "DX-Y.NYB",    # 달러 인덱스
     "GOLD": "GC=F",       # 금 선물
     "OIL": "CL=F",        # WTI 원유 선물
+    "SOXX": "SOXX",       # 미국 반도체 ETF (선택 보조)
+    "IWM": "IWM",         # 러셀 2000 중소형주 ETF (선택 보조)
+    "TLT": "TLT",         # 미 장기국채(20년+) ETF (선택 보조)
 }
 
+SECTOR_ETFS = ("SOXX", "IWM", "TLT")
 SMA_WINDOW = 20
+TREND_5D_WINDOW = 5
 HISTORY_PERIOD = "3mo"
 SESSION_SETTLE_DELAY = timedelta(minutes=75)
 
 
 def _empty_metric() -> dict:
     """수집 실패 시의 표준 형태. 0.0 이 아니라 None 으로 '데이터 없음'을 명시한다."""
-    return {"close": None, "change_pct": None, "sma20": None, "dev_pct": None, "source": None}
+    return {"close": None, "change_pct": None, "change_5d_pct": None, "sma20": None, "dev_pct": None, "source": None}
 
 
 def _index_date(index):
@@ -82,6 +87,12 @@ def _build_metric(hist, completed=None) -> dict:
     prev_close = float(closes.iloc[-2]) if len(closes) > 1 else None
     change_pct = ((close - prev_close) / prev_close * 100) if prev_close else None
 
+    change_5d_pct = None
+    if len(closes) > TREND_5D_WINDOW:
+        base_5d = float(closes.iloc[-(TREND_5D_WINDOW + 1)])
+        if base_5d:
+            change_5d_pct = (close - base_5d) / base_5d * 100
+
     sma20 = None
     dev_pct = None
     if len(closes) >= SMA_WINDOW:
@@ -92,6 +103,7 @@ def _build_metric(hist, completed=None) -> dict:
     return {
         "close": round(close, 2),
         "change_pct": round(change_pct, 2) if change_pct is not None else None,
+        "change_5d_pct": round(change_5d_pct, 2) if change_5d_pct is not None else None,
         "sma20": round(sma20, 2) if sma20 is not None else None,
         "dev_pct": round(dev_pct, 2) if dev_pct is not None else None,
         "source": "yfinance",
@@ -129,8 +141,8 @@ def fetch_market_data() -> dict:
     from src.pipeline_control import fingerprint
     for name, metric in data.items():
         metric.update(source_symbol=metric.get("source_symbol") or TICKERS[name],
-                      unit="percent" if name == "TNX" else "USD" if name in ("GOLD", "OIL") else "index",
-                      instrument_kind="yield" if name == "TNX" else "future" if name in ("GOLD", "OIL") else "index",
+                      unit="percent" if name == "TNX" else "USD" if name in ("GOLD", "OIL", *SECTOR_ETFS) else "index",
+                      instrument_kind="yield" if name == "TNX" else "future" if name in ("GOLD", "OIL") else "etf" if name in SECTOR_ETFS else "index",
                       collected_at_utc=datetime.now(timezone.utc).isoformat(),
                       observation_timezone="America/New_York", schema_version=1)
         metric["raw_payload_hash"] = fingerprint({k: metric.get(k) for k in ("close_raw", "prev_close_raw", "observed_date", "source")})

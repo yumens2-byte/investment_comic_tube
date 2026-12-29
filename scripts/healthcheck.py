@@ -28,9 +28,9 @@ VERSION = "1.3.0"  # 1.3.0: runtime_freshness 주말·미장 휴장일 제외(�
 WORKFLOW_PATH = Path(".github/workflows/pipeline.yml")
 
 # 기대 설정값. 운영 정책이 바뀌면 여기만 고친다.
-EXPECTED_CRON = "17 1 * * *"         # 매일 KST 10:17 (UTC 01:17, 정각 혼잡 회피)
+EXPECTED_CRON = "31 22 * * 1-5"       # 화~토 KST 07:31 (월~금 UTC 22:31, 정산 여유 후 출근길 08:30 예약발행)
 # DN2026_0113: 본 예약이 GitHub 에서 누락되는 날(11-10) 대비. 본 실행 흔적이 있으면 스스로 스킵한다.
-EXPECTED_BACKUP_CRON = "47 9 * * *"  # 매일 KST 18:47 (UTC 09:47)
+EXPECTED_BACKUP_CRON = "37 3 * * 2-6"  # 화~토 KST 12:37 (화~토 UTC 03:37, 지연돼도 같은 KST 날짜 유지)
 BACKUP_ROLE_WIRING = f"github.event.schedule == '{EXPECTED_BACKUP_CRON}' && 'backup'"
 EXPECTED_PRIVACY = "public"
 EXPECTED_FIRST_EPISODE_BASE = 0      # next_ep = base + 1 이므로 0 이면 1화부터
@@ -55,7 +55,7 @@ EXPECTED_MODELS = {
     "src.story": ("STORY_MODEL", "gemini-3.6-flash"),
     "src.director": ("NARRATION_MODEL", "gemini-3.6-flash"),
     "src.image_generator": ("IMAGE_MODEL", "gemini-3.1-flash-image"),
-    "src.tts": ("TTS_MODEL", "gemini-3.1-flash-tts-preview"),
+    "src.tts": ("TTS_MODEL", "gemini-3.8-flash-tts"),
 }
 
 RUNTIME_STALE_HOURS = 30  # 매일 발행이므로 30시간 넘게 신규 회차가 없으면 이상
@@ -165,7 +165,7 @@ def check_workflow_config(r: Report) -> None:
         # 예비 cron 이 backup 역할로 배선되지 않으면 본 실행과 같은 경로로 두 번 돈다
         r.fail("cron_backup_role", "예비 cron 의 PIPELINE_SCHEDULE_ROLE=backup 배선 없음 -- 중복 실행 위험")
     else:
-        r.ok("cron", f"{expected} (본 KST 10:17 / 예비 KST 18:47)")
+        r.ok("cron", f"{expected} (본 화~토 KST 07:31 / 예비 화~토 KST 12:37)")
 
     privacy = re.search(r"YOUTUBE_DEFAULT_PRIVACY:\s*(\S+)", text)
     if not privacy:

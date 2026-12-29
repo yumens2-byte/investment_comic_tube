@@ -10,16 +10,19 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import hashlib
 import json
 import logging
 import os
 import random
+import shutil
 import subprocess
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-VERSION = "1.2.0"  # DN2026_0093: 내레이션 자연 속도 우선 구간 연장 (1.1.0 DN2026_0092 로고·구도)
+VERSION = "1.3.0"  # 1.3.0: 아웃트로 캐시·1패스 BGM/Loudnorm·병렬 세그먼트 렌더 (1.2.0 DN2026_0093)
 
 SEGMENT_DURATION_SEC = 5.0
 MIN_SEGMENT_SEC = 3.5
@@ -403,6 +406,23 @@ def _has_alpha_channel(path: str) -> bool:
     return any(tag in pix_fmt for tag in ("rgba", "bgra", "argb", "abgr", "ya", "pal8"))
 
 
+def _outro_cache_path(cover: str, logo: str | None) -> Path | None:
+    cache_dir = os.getenv("OUTRO_CACHE_DIR", "artifacts/cache")
+    if not cache_dir:
+        return None
+    digest = hashlib.sha256()
+    for p in (cover, logo or ""):
+        digest.update(p.encode("utf-8"))
+        if p and os.path.exists(p):
+            st = os.stat(p)
+            digest.update(f":{st.st_size}:{int(st.st_mtime)}".encode("utf-8"))
+    digest.update(
+        f"|{OUTRO_DURATION_SEC}|{OUTRO_ZOOM_SPEED}|{OUTRO_MAX_ZOOM}|"
+        f"{LOGO_WIDTH_RATIO}|{LOGO_MARGIN_PX}|{LOGO_CHROMA_KEY}".encode("utf-8")
+    )
+    return Path(cache_dir) / f"outro_{digest.hexdigest()[:16]}.mp4"
+
+
 def _render_outro_segment(segment_path: Path, ffmpeg_log: Path, append: bool) -> bool:
     """아웃트로 엔드카드를 렌더링한다. 표지 이미지가 없으면 건너뛴다."""
     cover = _find_brand_asset(stem_is_logo=False)
@@ -411,6 +431,12 @@ def _render_outro_segment(segment_path: Path, ffmpeg_log: Path, append: bool) ->
         return False
 
     logo = _find_brand_asset(stem_is_logo=True)
+    cached = _outro_cache_path(cover, logo)
+    if cached and cached.is_file() and cached.stat().st_size > 0:
+        shutil.copyfile(cached, segment_path)
+        logger.info("outro_cache_hit file=%s duration=%.2f", cached.name, OUTRO_DURATION_SEC)
+        return True
+
     frames = max(1, int(OUTRO_DURATION_SEC * KEN_BURNS_FPS))
     zoom = f"min(1+{OUTRO_ZOOM_SPEED}*on,{OUTRO_MAX_ZOOM})"
     base = (
@@ -453,6 +479,12 @@ def _render_outro_segment(segment_path: Path, ffmpeg_log: Path, append: bool) ->
         str(segment_path),
     ]
     _run_ffmpeg(cmd, ffmpeg_log, append=append)
+    if cached and segment_path.is_file() and segment_path.stat().st_size > 0:
+        try:
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(segment_path, cached)
+        except OSError:
+            logger.debug("outro_cache_store_skipped")
     logger.info("outro_rendered cover=%s logo=%s duration=%.2f",
                 Path(cover).name, Path(logo).name if logo else "none", OUTRO_DURATION_SEC)
     return True
@@ -593,6 +625,42 @@ def _normalize_audio(video_path: str, ffmpeg_log: Path) -> None:
 
     os.replace(normalized, video_path)
     logger.info("loudnorm_applied target_i=%s tp=%s", LOUDNORM_TARGET_I, LOUDNORM_TRUE_PEAK)
+
+
+def _apply_bgm_and_normalize(video_path: str, bgm_path: str, ffmpeg_log: Path) -> bool:
+    """BGM 믹싱과 최종 음량 정규화(-14 LUFS)를 단일 FFmpeg 패스로 처리한다.
+
+    기존 2패스(AAC 128k → AAC 192k 재인코딩)의 이중 손실 압축과 디스크 I/O 를 제거한다.
+    실패 시 False 를 반환해 호출부가 기존 2패스 폴백을 쓸 수 있게 한다.
+    """
+    out_path = f"{video_path}.bgm_norm.mp4"
+    loudnorm = f"loudnorm=I={LOUDNORM_TARGET_I}:TP={LOUDNORM_TRUE_PEAK}:LRA={LOUDNORM_LRA}"
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", video_path,
+        "-stream_loop", "-1", "-i", bgm_path,
+        "-filter_complex",
+        f"[1:a]volume=0.18[bg];[0:a][bg]amix=inputs=2:duration=first:dropout_transition=0,{loudnorm}[aout]",
+        "-map", "0:v:0", "-map", "[aout]",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+        out_path,
+    ]
+    try:
+        _run_ffmpeg(cmd, ffmpeg_log, append=True)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("bgm_loudnorm_singlepass_failed reason=%s: %s -- falling back", type(e).__name__, e)
+        if os.path.exists(out_path):
+            os.remove(out_path)
+        return False
+
+    if not os.path.exists(out_path):
+        logger.warning("bgm_loudnorm_output_missing -- falling back")
+        return False
+
+    os.replace(out_path, video_path)
+    logger.info("bgm_applied source=%s", bgm_path)
+    logger.info("loudnorm_applied target_i=%s tp=%s single_pass=true", LOUDNORM_TARGET_I, LOUDNORM_TRUE_PEAK)
+    return True
 
 
 def _render_text_card(script_data: dict, output_path: str, ffmpeg_log: Path) -> None:
@@ -798,6 +866,14 @@ def _concat_segments(segment_paths: list[Path], output_path: str, tmp_dir: Path,
     _run_ffmpeg(cmd, ffmpeg_log, append=True)
 
 
+def _render_max_workers() -> int:
+    raw = os.getenv("RENDER_MAX_WORKERS", "1").strip()
+    try:
+        return max(1, min(4, int(raw)))
+    except ValueError:
+        return 1
+
+
 def _render_storyboard(scenes: list[dict], output_path: str, ffmpeg_log: Path,
                        *, include_outro: bool = True) -> None:
     """스토리보드 장면 목록을 이어붙여 영상을 만든다.
@@ -806,11 +882,11 @@ def _render_storyboard(scenes: list[dict], output_path: str, ffmpeg_log: Path,
     """
     tmp_dir = Path(output_path).parent / "_segments"
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    segment_paths: list[Path] = []
     previous_image = None
     repeat_index = 0
     stretch_left = STRETCH_TOTAL_BUDGET_SEC  # DN2026_0093
 
+    plan: list[dict] = []
     for idx, scene in enumerate(scenes):
         image_path = scene.get("image")
         if not image_path:
@@ -834,38 +910,72 @@ def _render_storyboard(scenes: list[dict], output_path: str, ffmpeg_log: Path,
                 duration, stretch_left = _stretch_for_natural_tempo(idx, narration_dur, duration, stretch_left)
 
         segment_path = tmp_dir / f"segment_{idx}.mp4"
-        if scene.get("is_hook"):
-            _render_hook_segment(
-                image_path=image_path,
-                caption=scene.get("caption", ""),
-                audio_path=audio_path,
-                sfx_name=scene.get("sfx"),
-                segment_path=segment_path,
-                ffmpeg_log=ffmpeg_log,
-                append=bool(segment_paths),
-            )
-            segment_paths.append(segment_path)
-            continue
+        plan.append({
+            "idx": idx,
+            "is_hook": bool(scene.get("is_hook")),
+            "image_path": image_path,
+            "caption": scene.get("caption", ""),
+            "audio_path": audio_path,
+            "sfx_name": scene.get("sfx"),
+            "duration": duration,
+            "segment_path": segment_path,
+            "zoom_in": (idx % 2 == 0),
+            "narration_dur": narration_dur,
+            "caption_layout": scene.get("caption_layout"),
+            "focus": _reframe_focus(repeat_index),
+            "repeat_index": repeat_index,
+        })
 
-        _render_segment(
-            image_path=image_path,
-            caption=scene.get("caption", ""),
-            audio_path=audio_path,
-            duration=duration,
-            segment_path=segment_path,
-            ffmpeg_log=ffmpeg_log,
-            append=bool(segment_paths),
-            zoom_in=(idx % 2 == 0),
-            narration_dur=narration_dur,
-            caption_layout=scene.get("caption_layout"),
-            focus=_reframe_focus(repeat_index),
-        )
-        if repeat_index:
-            logger.info("segment_reframed idx=%s focus=%s", idx, _reframe_focus(repeat_index))
-        segment_paths.append(segment_path)
-
-    if not segment_paths:
+    if not plan:
         raise ValueError("no renderable scenes")
+
+    def _run_item(item: dict, log_path: Path, append: bool) -> None:
+        if item["is_hook"]:
+            _render_hook_segment(
+                image_path=item["image_path"],
+                caption=item["caption"],
+                audio_path=item["audio_path"],
+                sfx_name=item["sfx_name"],
+                segment_path=item["segment_path"],
+                ffmpeg_log=log_path,
+                append=append,
+            )
+            return
+        _render_segment(
+            image_path=item["image_path"],
+            caption=item["caption"],
+            audio_path=item["audio_path"],
+            duration=item["duration"],
+            segment_path=item["segment_path"],
+            ffmpeg_log=log_path,
+            append=append,
+            zoom_in=item["zoom_in"],
+            narration_dur=item["narration_dur"],
+            caption_layout=item["caption_layout"],
+            focus=item["focus"],
+        )
+        if item["repeat_index"]:
+            logger.info("segment_reframed idx=%s focus=%s", item["idx"], item["focus"])
+
+    workers = _render_max_workers()
+    if workers <= 1 or len(plan) <= 1:
+        for order, item in enumerate(plan):
+            _run_item(item, ffmpeg_log, append=(order > 0))
+    else:
+        seg_logs = [tmp_dir / f"ffmpeg_seg_{item['idx']}.log" for item in plan]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(plan))) as pool:
+            futures = [
+                pool.submit(_run_item, item, seg_log, False)
+                for item, seg_log in zip(plan, seg_logs, strict=True)
+            ]
+            for fut in futures:
+                fut.result()
+        with ffmpeg_log.open("w", encoding="utf-8") as merged:
+            for seg_log in seg_logs:
+                if seg_log.exists():
+                    merged.write(seg_log.read_text(encoding="utf-8"))
+
+    segment_paths = [item["segment_path"] for item in plan]
 
     # 아웃트로는 실패해도 본편을 살린다(브랜딩은 부가 요소다)
     outro_path = tmp_dir / "segment_outro.mp4"
@@ -949,12 +1059,12 @@ def render_video(
 
     bgm_path = _find_bgm(script_data.get("villain"))
     if bgm_path:
-        _apply_bgm(output_path, bgm_path, ffmpeg_log)
+        if not _apply_bgm_and_normalize(output_path, bgm_path, ffmpeg_log):
+            _apply_bgm(output_path, bgm_path, ffmpeg_log)
+            _normalize_audio(output_path, ffmpeg_log)
     else:
         logger.info("bgm_skipped reason=no_bgm_file")
-
-    # BGM 합성까지 끝난 뒤 최종 음량을 맞춘다
-    _normalize_audio(output_path, ffmpeg_log)
+        _normalize_audio(output_path, ffmpeg_log)
 
     duration = _probe_duration(output_path)
     logger.info(

@@ -17,10 +17,10 @@ from scripts.healthcheck import (
 GOOD_WORKFLOW = """
 on:
   schedule:
-    - cron: '17 1 * * *'
-    - cron: '47 9 * * *'
+    - cron: '31 22 * * 1-5'
+    - cron: '37 3 * * 2-6'
 env_block:
-  PIPELINE_SCHEDULE_ROLE: ${{ github.event_name == 'schedule' && github.event.schedule == '47 9 * * *' && 'backup' || 'primary' }}
+  PIPELINE_SCHEDULE_ROLE: ${{ github.event_name == 'schedule' && github.event.schedule == '37 3 * * 2-6' && 'backup' || 'primary' }}
   GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
   YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
   YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
@@ -53,14 +53,14 @@ class WorkflowConfigCheckTest(unittest.TestCase):
 
     def test_duplicate_cron_is_detected(self):
         text = GOOD_WORKFLOW.replace(
-            "    - cron: '17 1 * * *'",
-            "    - cron: '17 1 * * *'\n    - cron: '0 1 * * *'\n    - cron: '0 12 * * *'",
+            "    - cron: '31 22 * * 1-5'",
+            "    - cron: '31 22 * * 1-5'\n    - cron: '0 1 * * *'\n    - cron: '0 12 * * *'",
         )
         r = _run_workflow_check(text)
         self.assertTrue(any("중복 실행" in f for f in r.failures))
 
     def test_dn2026_0113_missing_backup_cron_is_detected(self):
-        r = _run_workflow_check(GOOD_WORKFLOW.replace("    - cron: '47 9 * * *'\n", ""))
+        r = _run_workflow_check(GOOD_WORKFLOW.replace("    - cron: '37 3 * * 2-6'\n", ""))
         self.assertTrue(any("cron" in f for f in r.failures))
 
     def test_dn2026_0113_backup_cron_without_role_is_detected(self):
