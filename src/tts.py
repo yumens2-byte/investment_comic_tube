@@ -11,8 +11,13 @@ from __future__ import annotations
 
 from src.pipeline_control import generate as guarded_generate, current, ControlError, make_client
 
+from array import array
+import concurrent.futures
+import contextvars
 import logging
 import os
+import sys
+import threading
 import wave
 from pathlib import Path
 
@@ -20,13 +25,48 @@ from src.quota import is_quota_exhausted
 
 logger = logging.getLogger(__name__)
 
-TTS_MODEL = "gemini-3.1-flash-tts-preview"
+TTS_MODEL = "gemini-3.8-flash-tts"
 TTS_VOICE = os.getenv("TTS_VOICE", "Charon")
 TTS_MAX_ATTEMPTS = 2  # 최초 1회 + 재시도 1회
 
 PCM_SAMPLE_RATE = 24000
 PCM_CHANNELS = 1
 PCM_SAMPLE_WIDTH = 2  # 16-bit
+
+# 앞뒤 무음 트리밍(-45dB ≈ 185/32767). 앞 0.08초·뒤 0.12초만 남겨 비트 간 공백과 2번 비트 배속 왜곡을 줄인다.
+SILENCE_AMPLITUDE_THRESHOLD = 185
+SILENCE_KEEP_HEAD_SAMPLES = int(PCM_SAMPLE_RATE * 0.08)
+SILENCE_KEEP_TAIL_SAMPLES = int(PCM_SAMPLE_RATE * 0.12)
+MIN_TRIMMED_SAMPLES = int(PCM_SAMPLE_RATE * 0.30)
+
+
+def _trim_silence_pcm(pcm: bytes) -> bytes:
+    """24kHz 16-bit mono PCM 의 앞뒤 무음을 제거한다. 너무 짧아지면 원본 유지."""
+    if not pcm or len(pcm) < PCM_SAMPLE_WIDTH * MIN_TRIMMED_SAMPLES:
+        return pcm
+    usable_len = len(pcm) - (len(pcm) % PCM_SAMPLE_WIDTH)
+    samples = array("h")
+    samples.frombytes(pcm[:usable_len])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    n = len(samples)
+    first = None
+    for i, val in enumerate(samples):
+        if abs(val) >= SILENCE_AMPLITUDE_THRESHOLD:
+            first = i
+            break
+    if first is None:
+        return pcm
+    last = n - 1
+    for i in range(n - 1, first - 1, -1):
+        if abs(samples[i]) >= SILENCE_AMPLITUDE_THRESHOLD:
+            last = i
+            break
+    start = max(0, first - SILENCE_KEEP_HEAD_SAMPLES)
+    end = min(n, last + 1 + SILENCE_KEEP_TAIL_SAMPLES)
+    if (end - start) < MIN_TRIMMED_SAMPLES or (start == 0 and end == n):
+        return pcm
+    return pcm[start * PCM_SAMPLE_WIDTH : end * PCM_SAMPLE_WIDTH]
 
 
 def _write_wave(path: Path, pcm: bytes) -> None:
@@ -69,9 +109,9 @@ def synthesize_narrations(
     사유가 None 이면 전부 정상 합성된 것이다.
 
     style_mode (DN2026_0121):
-      "prompt"          — 기존: 지시문+대사를 한 문장으로 보냄(일간 라인, 3.1 계열 — 기본값 불변)
+      "prompt"          — 기존: 지시문+대사를 한 문장으로 보냄(기본값 불변)
       "speech_metadata" — 대사만 text, 톤은 Part.speech_metadata.style 로 분리. gemini-3.8 TTS 는
-                          text 를 그대로 낭독하므로 지시문이 함께 읽힌다(CAST 11-21 실측) — CAST 전용
+                          text 를 그대로 낭독하므로 지시문이 함께 읽히는 사고를 원천 차단한다.
     """
     if style_mode not in ("prompt", "speech_metadata"):
         raise ValueError(f"style_mode={style_mode!r}")
@@ -104,10 +144,16 @@ def synthesize_narrations(
         ),
     )
 
-    paths: list[str | None] = []
-    last_error: str | None = None
+    total = len(narrations)
+    paths: list[str | None] = [None] * total
+    errors: list[str | None] = [None] * total
+    quota_aborted = threading.Event()
+    attempts_limit = max_attempts if max_attempts is not None else TTS_MAX_ATTEMPTS
 
-    for idx, line in enumerate(narrations):
+    def _synthesize_one(idx: int, line: str) -> None:
+        if quota_aborted.is_set():
+            errors[idx] = "quota_exhausted"
+            return
         from src.asset_store import restore, save
         asset_inputs = {"line": line, "tone": tones[idx] if tones and idx < len(tones) else None,
                         "voice": voice_name or TTS_VOICE, "model": model_name or TTS_MODEL}
@@ -115,8 +161,8 @@ def synthesize_narrations(
             asset_inputs["style_mode"] = style_mode   # DN2026_0121: 기본 경로 캐시 키는 불변
         asset_path = out_dir / f"narration_{idx}.wav"
         if restore("tts", idx, asset_inputs, asset_path):
-            paths.append(str(asset_path))
-            continue
+            paths[idx] = str(asset_path)
+            return
         # 스타일 지시문이 그대로 낭독되지 않도록 낭독 구간을 명확히 분리한다
         tone = (tones[idx] if tones and idx < len(tones) and tones[idx] else DEFAULT_TONE)
         if style_mode == "speech_metadata":
@@ -128,26 +174,30 @@ def synthesize_narrations(
                 f"다음 대사를 {tone}으로 낭독해라. "
                 f"낭독할 대사: {line}"
             )
-        # 일시적 오류로 한 비트가 무음이 되면 영상 전체 품질이 떨어진다(Ep.4 사례).
-        # 한도 소진이 아닌 실패는 1회 재시도한다.
         pcm = None
-        quota_hit = False
-        for attempt in range(max_attempts if max_attempts is not None else TTS_MAX_ATTEMPTS):
+        last_err: str | None = None
+        for attempt in range(attempts_limit):
+            if quota_aborted.is_set():
+                last_err = "quota_exhausted"
+                break
             try:
-                response = guarded_generate(client, "tts", idx,
-                    model=model_name or TTS_MODEL, contents=prompt, config=config
+                response = guarded_generate(
+                    client, "tts", idx,
+                    model=model_name or TTS_MODEL, contents=prompt, config=config,
                 )
                 pcm = _extract_pcm(response)
             except ControlError:
                 raise
             except Exception as e:  # noqa: BLE001 - 외부 API 실패는 무음 장면으로 폴백
-                last_error = f"{type(e).__name__}"
+                last_err = f"{type(e).__name__}"
                 logger.warning(
                     "tts_call_failed index=%s attempt=%s reason=%s: %s",
-                    idx, attempt + 1, last_error, e,
+                    idx, attempt + 1, last_err, e,
                 )
                 if is_quota_exhausted(e):
-                    quota_hit = True
+                    quota_aborted.set()
+                    last_err = "quota_exhausted"
+                    logger.warning("tts_aborted reason=quota_exhausted remaining=%s", total - idx - 1)
                     break
                 continue
 
@@ -155,31 +205,41 @@ def synthesize_narrations(
                 if attempt > 0:
                     logger.info("tts_retry_succeeded index=%s attempt=%s", idx, attempt + 1)
                 break
-            last_error = "no_audio_in_response"
+            last_err = "no_audio_in_response"
             logger.warning("tts_empty index=%s attempt=%s", idx, attempt + 1)
 
-        if quota_hit:
-            last_error = "quota_exhausted"
-            paths.append(None)
-            remaining = len(narrations) - idx - 1
-            logger.warning("tts_aborted reason=quota_exhausted remaining=%s", remaining)
-            paths.extend([None] * remaining)
-            break
-
         if not pcm:
-            paths.append(None)
-            continue
+            errors[idx] = last_err
+            return
 
-        path = out_dir / f"narration_{idx}.wav"
-        _write_wave(path, pcm)
-        save("tts", idx, asset_inputs, path)
-        paths.append(str(path))
+        trimmed = _trim_silence_pcm(pcm)
+        _write_wave(asset_path, trimmed)
+        save("tts", idx, asset_inputs, asset_path)
+        paths[idx] = str(asset_path)
+
+    # 0번 비트는 먼저 실행해 한도 소진(429) 시 남은 호출을 즉시 차단한다(fail-fast).
+    if total > 0:
+        _synthesize_one(0, narrations[0])
+    if total > 1 and not quota_aborted.is_set():
+        if total <= 2:
+            _synthesize_one(1, narrations[1])
+        else:
+            workers = min(3, total - 1)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [
+                    pool.submit(contextvars.copy_context().run, _synthesize_one, idx, narrations[idx])
+                    for idx in range(1, total)
+                ]
+                for fut in futures:
+                    fut.result()
 
     ok_count = sum(1 for p in paths if p)
-    logger.info("tts_finished ok=%s total=%s model=%s", ok_count, len(narrations), model_name or TTS_MODEL)
+    logger.info("tts_finished ok=%s total=%s model=%s style_mode=%s",
+                ok_count, total, model_name or TTS_MODEL, style_mode)
 
     if ok_count == 0:
-        return paths, f"tts:{last_error or 'unknown'}"
-    if ok_count < len(narrations):
-        return paths, f"tts:partial_{ok_count}of{len(narrations)}"
+        last_error = "quota_exhausted" if quota_aborted.is_set() else next((e for e in reversed(errors) if e), "unknown")
+        return paths, f"tts:{last_error}"
+    if ok_count < total:
+        return paths, f"tts:partial_{ok_count}of{total}"
     return paths, None

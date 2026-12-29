@@ -107,8 +107,12 @@ def generate_connected_script(market_data: dict, *, persist: bool = True, track:
             narration, degraded_reason = base_narration, None
         else:
             narration, degraded_reason = _polish_narration(base_narration)
-        storyboard, story_state, story_degraded = build_storyboard(
-            market_data, villain, theme, prev_state
+        from src.performance import fetch_top_hook_examples
+        top_hooks = fetch_top_hook_examples(limit=3) if os.environ.get("SUPABASE_URL") else []
+        storyboard, story_state, story_degraded = (
+            build_storyboard(market_data, villain, theme, prev_state, top_hooks=top_hooks)
+            if top_hooks
+            else build_storyboard(market_data, villain, theme, prev_state)
         )
         if current() and story_degraded:
             # 안전 모드 폴백 대본(6문장 7~13자, 약 20초)은 발행하지 않는다 (Ep.31·32 사례).

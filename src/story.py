@@ -217,6 +217,18 @@ SAFE_FALLBACK_TEXT = ["시장의 위협에 맞선다", "원칙으로 방어선�
 _PROMPT_NUMBER = re.compile(r"\d[\d.,]*")
 
 
+# 금융 규제·자막 글리프 방어(CAST 선행 검증 규칙 동기화).
+# 주의: '추격 매수 금지'·'돌파 매수 주의' 같은 주의 문구는 오탐하지 않고 직접 매매 지시·수익 보장만 차단한다.
+_END = r"(?=[\s.,!?…]|$)"
+FORBIDDEN_ADVICE = re.compile(
+    r"수익\s*보장|원금\s*보장|무조건\s*(?:사|팔|매수|매도|오른|수익)|확실한\s*수익"
+    rf"|지금\s*(?:바로\s*)?(?:매수|매도)(?:해|하|하세요|하라|하십시오)?{_END}"
+    rf"|(?:당장\s*)?(?:사|팔|담|사\s*두|사\s*모|정리하)(?:라|아라|어라|세요|십시오){_END}"
+    rf"|던져라{_END}|파세요{_END}"
+)
+ALLOWED_CAPTION_CHARS = re.compile(r"^[가-힣ㄱ-ㅎㅏ-ㅣA-Za-z0-9_\s.,!?%&()'\"·…\-~:+/—–“”‘’\[\]]*$")
+
+
 def is_fallback_line(text: str | None) -> bool:
     return bool(text) and str(text).strip() in SAFE_FALLBACK_TEXT
 
@@ -262,6 +274,15 @@ def _build_continuity_context(prev_state: dict | None, market_data: dict, villai
             else:
                 parts.append(f"{label}는 직전 회차보다 {direction}.")
 
+    # 5거래일(주간) 흐름 방향 (원시 숫자 없이 방향만 제공해 안전 모드 계약 유지)
+    trend_bits = []
+    for key, label in (("NASDAQ", "나스닥"), ("TNX", "금리"), ("SOXX", "반도체 ETF")):
+        chg5 = (market_data.get(key) or {}).get("change_5d_pct")
+        if isinstance(chg5, (int, float)) and abs(chg5) >= 1.0:
+            trend_bits.append(f"{label} 최근 5거래일 {'강세' if chg5 > 0 else '약세'}")
+    if trend_bits:
+        parts.append("주간 흐름: " + ", ".join(trend_bits) + ".")
+
     if not parts:
         return "이전 회차 정보가 부족하다. 이전 회차를 구체적으로 언급하지 마라."
     return " ".join(parts)
@@ -270,7 +291,7 @@ def _build_continuity_context(prev_state: dict | None, market_data: dict, villai
 def _build_story_prompt(
     villain: str, theme: str, market_data: dict, prev_state: dict | None,
     hook_type: str, ending_type: str, recent_cliffhangers: list[str] | None,
-    *, safe: bool,
+    *, safe: bool, top_hooks: list[dict] | None = None,
 ) -> str:
     """내레이션 프롬프트. safe=True면 원시 수치 대신 사실 토큰 목록만 제공한다."""
     continuity = _build_continuity_context(prev_state, market_data, villain, numeric=not safe)
@@ -336,9 +357,28 @@ def _build_story_prompt(
         '반드시 다음 JSON 배열 형식으로만 출력해라. 설명이나 마크다운 없이: '
         '["문장1","문장2","문장3","문장4","문장5","문장6"]'
     )
+    if top_hooks:
+        styles = ", ".join(
+            f"{item.get('hook_type')}형({item.get('villain')})"
+            for item in top_hooks[:3]
+            if item.get("hook_type")
+        )
+        if styles:
+            prompt += f"\n[성과 참고] 최근 시청 반응이 높았던 조합: {styles}. 군더더기 없이 선명한 대비로 써라."
     if safe:
         prompt += prompt_contract(market_data)
     return prompt
+
+
+def _json_array_config():
+    try:
+        from google.genai import types
+        return types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema={"type": "ARRAY", "items": {"type": "STRING"}},
+        )
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def caption_protected(market_data: dict, line: str, villain: str | None = None) -> list[str]:
@@ -385,6 +425,10 @@ def _check_safe_line(index: int, raw_line: str, hook_type: str, market_data: dic
         line = resolve(raw_line, market_data).strip()
     except ValidationError as exc:
         return None, str(exc)
+    if FORBIDDEN_ADVICE.search(line):
+        return None, "forbidden_investment_advice"
+    if not ALLOWED_CAPTION_CHARS.match(line):
+        return None, "unsupported_caption_glyph"
     if index == 0 and not is_valid_hook_line(line, hook_type):
         return None, f"hook_length_{HOOK_MIN_CHARS}_{HOOK_MAX_CHARS}_or_format"
     from src.caption_policy import adaptive
@@ -434,7 +478,11 @@ def _generate_narrations_safe(
     예외: 1번(훅)과 2번(DN2026_0089)은 나머지가 모두 통과했을 때 규칙 문장으로 대체한다.
     """
     from src.script_checkpoint import response as text_response, evaluation
-    response = text_response(client, guarded_generate, "storyboard", 1, model=STORY_MODEL, contents=prompt)
+    json_cfg = _json_array_config()
+    response = text_response(
+        client, guarded_generate, "storyboard", 1,
+        model=STORY_MODEL, contents=prompt, config=json_cfg,
+    )
     first_raw = _parse_narrations(response.text or "")
     first, problems = _evaluate_safe(first_raw, hook_type, market_data, villain)
     evaluation('storyboard', 1, first, problems)
@@ -464,7 +512,10 @@ def _generate_narrations_safe(
         + " 위 진단값은 길이 확인용이며 숫자를 복사하지 말고 원래 FACT 토큰으로 출력해라."
         + " 수치·부호·단위·지표 비교를 보존하며 서술부만 줄여라."
     )
-    retry = text_response(client, guarded_generate, "storyboard", 2, model=STORY_MODEL, contents=repair_prompt)
+    retry = text_response(
+        client, guarded_generate, "storyboard", 2,
+        model=STORY_MODEL, contents=repair_prompt, config=_json_array_config(),
+    )
     second, second_problems = _evaluate_safe(_parse_narrations(retry.text or ""), hook_type, market_data,
                                              villain)
     evaluation('storyboard', 2, second, second_problems)
@@ -505,6 +556,7 @@ def _generate_narrations(
     villain: str, theme: str, market_data: dict, prev_state: dict | None = None,
     hook_type: str = "A", ending_type: str = "QUESTION",
     recent_cliffhangers: list[str] | None = None,
+    top_hooks: list[dict] | None = None,
 ) -> tuple[list[str], str | None]:
     """Gemini로 내레이션 6줄을 생성한다. 실패 시 (폴백 문장, 사유)."""
     safe = bool(current())
@@ -524,7 +576,7 @@ def _generate_narrations(
         return fallback, "story:google_genai_not_installed"
 
     prompt = _build_story_prompt(villain, theme, market_data, prev_state, hook_type,
-                                 ending_type, recent_cliffhangers, safe=safe)
+                                 ending_type, recent_cliffhangers, safe=safe, top_hooks=top_hooks)
     try:
         if safe:
             return _generate_narrations_safe(make_client(api_key), prompt, villain, hook_type,
@@ -594,7 +646,8 @@ def build_story_state(
 
 
 def build_storyboard(
-    market_data: dict, villain: str, theme: str, prev_state: dict | None = None
+    market_data: dict, villain: str, theme: str, prev_state: dict | None = None,
+    *, top_hooks: list[dict] | None = None,
 ) -> tuple[list[dict], dict, str | None]:
     """6비트 스토리보드, 다음 회차용 서사 상태, 폴백 사유를 반환한다.
 
@@ -616,7 +669,8 @@ def build_storyboard(
         BEAT_COUNT, prev.get("villain"), hook_type, ending_type, len(recent_cliffhangers),
     )
     narrations, degraded = _generate_narrations(
-        villain, theme, market_data, prev_state, hook_type, ending_type, recent_cliffhangers
+        villain, theme, market_data, prev_state, hook_type, ending_type, recent_cliffhangers,
+        top_hooks=top_hooks,
     )
 
     storyboard = [

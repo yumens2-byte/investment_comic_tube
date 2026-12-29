@@ -15,7 +15,7 @@ from src.story import VERSION as STORY_GATE_VERSION  # DN2026_0089 시작 로그
 from src.market_facts import VERSION as FACTS_GATE_VERSION  # DN2026_0089
 from src.daily_hero import select_daily_hero
 from src.market_regime import select_villain
-from src.drive_manager import record_step_finish, record_step_start, update_episode
+from src.drive_manager import episode_state_cache, record_step_finish, record_step_start, update_episode
 from src.image_generator import generate_scene_images
 from src.goc import GOC_IMAGE_SLOTS, GOC_VOICE, build_goc_script, latest_edt_event
 from src.logging_config import configure_logging
@@ -151,201 +151,205 @@ def main(*, video_pilot: bool = False, track: str = "EDT") -> int:
     final_status = "failed"
     degraded: list[str] = []
     current_step = None
-    try:
-        # 렌더링 환경(한글 폰트) 먼저 확인한다. 두부 자막 영상이 발행되면
-        # YouTube에 영구히 남으므로 유료 API를 쓰기 전에 중단하는 것이 싸다.
-        validate_render_environment()
-        from src.caption_policy import adaptive, policy_name
-        if adaptive():
-            from src.caption_layout import font_identity
-            font_identity()
-        # 같은 날 두 번 돌면 같은 시세로 같은 이야기가 나간다 (Ep.1/Ep.2 사례)
-        if not video_pilot:
-            validate_not_published_today()
+    with episode_state_cache():
+        try:
+            # 렌더링 환경(한글 폰트) 먼저 확인한다. 두부 자막 영상이 발행되면
+            # YouTube에 영구히 남으므로 유료 API를 쓰기 전에 중단하는 것이 싸다.
+            validate_render_environment()
+            from src.caption_policy import adaptive, policy_name
+            if adaptive():
+                from src.caption_layout import font_identity
+                font_identity()
+            # 같은 날 두 번 돌면 같은 시세로 같은 이야기가 나간다 (Ep.1/Ep.2 사례)
+            if not video_pilot:
+                validate_not_published_today()
 
-        # OAuth 토큰은 이미지/TTS 생성과 렌더링 전에 갱신해 본다. 만료되거나
-        # 취소된 토큰으로 수 분간 유료 작업을 수행한 뒤 업로드에서 실패하는 일을
-        # 막고, 여기서 만든 service를 실제 업로드에도 재사용한다.
-        youtube_service = None if video_pilot else get_youtube_service()
-        if current() and not video_pilot and youtube_service is None:
-            raise ValidationError("youtube_credentials_required_before_generation")
+            # OAuth 토큰은 이미지/TTS 생성과 렌더링 전에 갱신해 본다. 만료되거나
+            # 취소된 토큰으로 수 분간 유료 작업을 수행한 뒤 업로드에서 실패하는 일을
+            # 막고, 여기서 만든 service를 실제 업로드에도 재사용한다.
+            youtube_service = None if video_pilot else get_youtube_service()
+            if current() and not video_pilot and youtube_service is None:
+                raise ValidationError("youtube_credentials_required_before_generation")
 
-        market_data = fetch_market_data()
+            market_data = fetch_market_data()
 
-        # 필수 지표가 없으면 여기서 중단한다. start_episode() 이전이므로
-        # DB에 고아 회차 row가 남지 않고, YouTube에도 아무것도 올라가지 않는다.
-        validate_market_data(market_data)
-        # DN2026_0092: 새로 마감된 미국 거래 세션이 없으면(휴장·주말) 유료 생성 전에 스킵한다
-        validate_new_market_session(market_data, enforce=not video_pilot)
-        if current():
-            validate_provenance(market_data)
-            # 같은 날 재시도는 첫 시도에서 동결된 시세를 재사용한다 (2026-10-28 사고)
-            from src.script_checkpoint import pin_market
-            market_data = pin_market(track, market_data)
-
-        cached_script = False
-        from src.script_checkpoint import stable_market, freeze_context
-        from src.caption_policy import LAYOUT_REVISION
-        # DN2026_0113: 배치 규칙이 바뀌면 같은 날 캐시 대본(구 배치 manifest)을 재사용하지 않는다
-        script_inputs = {"schema_version": 2, "track": track, "market": stable_market(market_data),
-                         "caption_policy": policy_name(), "caption_layout_revision": LAYOUT_REVISION}
-        if current():
-            # Even final-script cache hits must still bind to the preceding story.
-            from src.director import fetch_latest_episode_state, fetch_recent_cliffhangers
-            previous = fetch_latest_episode_state()
-            previous["recent_cliffhangers"] = fetch_recent_cliffhangers(limit=3)
-            freeze_context("generation", {"schema_version": 1, "track": track,
-                                           "market": stable_market(market_data), "previous": previous})
-            from src.asset_store import restore
-            import json
-            from pathlib import Path
-            cached_script = restore("script", "final", script_inputs, "artifacts/script.json")
-        if cached_script:
-            script_data = json.loads(Path("artifacts/script.json").read_text())
-        else:
-            # script 생성 시 episode row가 status=script_ready 로 선기록된다
-            if track == "GOC":
-                script_data = generate_connected_script(market_data, persist=not video_pilot and not current(), track=track)
-            else:
-                script_data = (generate_connected_script(market_data, persist=False) if video_pilot or current()
-                               else generate_connected_script(market_data))
+            # 필수 지표가 없으면 여기서 중단한다. start_episode() 이전이므로
+            # DB에 고아 회차 row가 남지 않고, YouTube에도 아무것도 올라가지 않는다.
+            validate_market_data(market_data)
+            # DN2026_0092: 새로 마감된 미국 거래 세션이 없으면(휴장·주말) 유료 생성 전에 스킵한다
+            validate_new_market_session(market_data, enforce=not video_pilot)
             if current():
-                from src.asset_store import save
+                validate_provenance(market_data)
+                # 같은 날 재시도는 첫 시도에서 동결된 시세를 재사용한다 (2026-10-28 사고)
+                from src.script_checkpoint import pin_market
+                market_data = pin_market(track, market_data)
+
+            cached_script = False
+            from src.script_checkpoint import stable_market, freeze_context
+            from src.caption_policy import LAYOUT_REVISION
+            # DN2026_0113: 배치 규칙이 바뀌면 같은 날 캐시 대본(구 배치 manifest)을 재사용하지 않는다
+            script_inputs = {"schema_version": 2, "track": track, "market": stable_market(market_data),
+                             "caption_policy": policy_name(), "caption_layout_revision": LAYOUT_REVISION}
+            if current():
+                # Even final-script cache hits must still bind to the preceding story.
+                from src.director import fetch_latest_episode_state, fetch_recent_cliffhangers
+                previous = fetch_latest_episode_state()
+                previous["recent_cliffhangers"] = fetch_recent_cliffhangers(limit=3)
+                freeze_context("generation", {"schema_version": 1, "track": track,
+                                               "market": stable_market(market_data), "previous": previous})
+                from src.asset_store import restore
                 import json
                 from pathlib import Path
-                Path("artifacts").mkdir(exist_ok=True)
-                Path("artifacts/script.json").write_text(json.dumps(script_data, ensure_ascii=False))
-                save("script", "final", script_inputs, "artifacts/script.json")
-        script_data["track"] = track
-        script_data["privacy"] = "private" if video_pilot else "public"
-        episode_id = script_data.get("episode_id")
-        if script_data.get("degraded_reason"):
-            degraded.append(script_data["degraded_reason"])
+                cached_script = restore("script", "final", script_inputs, "artifacts/script.json")
+            if cached_script:
+                script_data = json.loads(Path("artifacts/script.json").read_text())
+            else:
+                # script 생성 시 episode row가 status=script_ready 로 선기록된다
+                if track == "GOC":
+                    script_data = generate_connected_script(market_data, persist=not video_pilot and not current(), track=track)
+                else:
+                    script_data = (generate_connected_script(market_data, persist=False) if video_pilot or current()
+                                   else generate_connected_script(market_data))
+                if current():
+                    from src.asset_store import save
+                    import json
+                    from pathlib import Path
+                    Path("artifacts").mkdir(exist_ok=True)
+                    Path("artifacts/script.json").write_text(json.dumps(script_data, ensure_ascii=False))
+                    save("script", "final", script_inputs, "artifacts/script.json")
+            script_data["track"] = track
+            script_data["privacy"] = "private" if video_pilot else "public"
+            episode_id = script_data.get("episode_id")
+            if script_data.get("degraded_reason"):
+                degraded.append(script_data["degraded_reason"])
 
-        storyboard = script_data.get("storyboard") or []
-        if current():
-            from src.pipeline_control import fingerprint
-            if script_data.get("story_validation_hash") != fingerprint(storyboard):
-                raise ValidationError("validated_story_changed")
-        validate_storyboard(storyboard)
-        _validate_caption_layouts(storyboard)
-        if current() and not video_pilot:
-            episode_id = current().bind_episode(script_data)
-            script_data["episode_id"] = episode_id
-        narrations = [beat.get("narration", "") for beat in storyboard]
+            storyboard = script_data.get("storyboard") or []
+            if current():
+                from src.pipeline_control import fingerprint
+                if script_data.get("story_validation_hash") != fingerprint(storyboard):
+                    raise ValidationError("validated_story_changed")
+            validate_storyboard(storyboard)
+            _validate_caption_layouts(storyboard)
+            if current() and not video_pilot:
+                episode_id = current().bind_episode(script_data)
+                script_data["episode_id"] = episode_id
+            narrations = [beat.get("narration", "") for beat in storyboard]
 
-        step = current_step = record_step_start(episode_id, "image") if not video_pilot else None
-        # 비용 통제: 비트(6개)마다가 아니라 슬롯(기본 3개)만큼만 생성한다
-        image_paths, image_degraded = generate_scene_images(
-            script_data, scenes=GOC_IMAGE_SLOTS if track == "GOC" else SLOT_SCENES
-        )
-        if image_degraded:
-            degraded.append(image_degraded)
-        validate_image_assets(image_paths)
-        if not video_pilot:
-            record_step_finish(
-                step,
-                "success" if any(image_paths) else "skipped",
-                error_code=image_degraded,
+            step = current_step = record_step_start(episode_id, "image") if not video_pilot else None
+            # 비용 통제: 비트(6개)마다가 아니라 슬롯(4개, A안 티어링)만큼만 생성한다
+            image_paths, image_degraded = generate_scene_images(
+                script_data, scenes=GOC_IMAGE_SLOTS if track == "GOC" else SLOT_SCENES
             )
-        current_step = None
-
-        step = current_step = record_step_start(episode_id, "tts") if not video_pilot else None
-        tones = [beat.get("tts_tone") for beat in storyboard]
-        audio_paths, tts_degraded = (synthesize_narrations(narrations, tones=tones, voice_name=GOC_VOICE)
-                                   if track == "GOC" else synthesize_narrations(narrations, tones=tones))
-        if tts_degraded:
-            degraded.append(tts_degraded)
-        if not video_pilot:
-            record_step_finish(
-                step,
-                "success" if any(audio_paths) else "skipped",
-                error_code=tts_degraded,
-            )
-        current_step = None
-
-        # 품질 저하를 기록만 하고 게시하면 텍스트 카드/무음 회차가 공개될 수 있다.
-        # 필수 미디어가 빠졌으면 렌더링 및 업로드를 진행하지 않는다.
-        validate_media_package(image_paths, audio_paths)
-
-        step = current_step = record_step_start(episode_id, "render") if not video_pilot else None
-        scenes = _build_scenes(storyboard, image_paths, audio_paths)
-        if current():
-            if script_data.get("story_validation_hash") != fingerprint(storyboard):
-                raise ValidationError("validated_story_changed")
-        reserve("render", "final", script_data)
-        video_file = render_video(script_data, scenes=scenes, require_storyboard=True)
-        validate_rendered_video(video_file, min_seconds=MIN_PUBLISH_DURATION_SEC)
-        if not video_pilot:
-            update_episode(episode_id, status="rendered", video_path=video_file)
-        if not video_pilot:
-            record_step_finish(step, "success")
-        current_step = None
-
-        if video_pilot:
-            logger.info("video_pilot_finished video=%s upload=false episode_write=false control_write=%s", video_file, bool(current()))
-            return 0
-
-        step = current_step = record_step_start(episode_id, "upload")
-        if current():
-            from src.asset_store import save
-            from src.pipeline_control import fingerprint
-            if script_data.get("market_validation_hash") != fingerprint({k:v for k,v in script_data["market_snapshot"].items() if not k.startswith("_")}):
-                raise ValidationError("market_snapshot_changed")
-            script_data["degraded_reason"] = ";".join(degraded) if degraded else None
-            save("video", "final", script_data, video_file)
-        video_id = upload_to_youtube(
-            video_file, script_data, youtube_service=youtube_service
-        )
-        if video_id:
-            final_status = "published_degraded" if degraded else "published"
-        else:
-            final_status = "rendered_no_upload"
-        update_episode(
-            episode_id,
-            status=final_status,
-            youtube_video_id=video_id,
-            degraded_reason=";".join(degraded) if degraded else None,
-        )
-        record_step_finish(step, "success" if video_id else "skipped")
-        current_step = None
-    except NoNewMarketSession as e:
-        # DN2026_0092: 휴장 스킵은 실패가 아니라 '발행할 새 시세가 없다'는 정상 판단이다.
-        # 회차·step 기록 전이므로 DB 에 남길 것이 없다.
-        logger.info("pipeline_skipped_no_new_session reason=%s", e)
-        return 0
-    except ValidationError as e:
-        # 검증 실패는 버그가 아니라 '발행하지 않기로 한 정상 판단'이다.
-        # traceback 대신 사유만 남기고, 부분 생성물이 있으면 실패로 기록한다.
-        logger.error("pipeline_aborted_validation reason=%s", e)
-        if current_step:
-            record_step_finish(current_step, "failed", error_code=str(e)[:200])
-        if episode_id and not video_pilot and not (current() and current().upload()):
-            try:
-                update_episode(episode_id, status="aborted_validation", degraded_reason=str(e))
-            except Exception:
-                logger.exception("episode_abort_record_failed")
-        return 1
-    except ControlError as e:
-        logger.error("pipeline_control_hold reason=%s details=%s", e, e.details)
-        if current_step:
-            record_step_finish(current_step, "failed", error_code=str(e)[:200])
-        return 1
-    except Exception as e:
-        logger.exception("pipeline_failed")
-        # 실패한 step 을 running 으로 방치하면 관측이 어긋난다 (Ep.1 upload 고아 사례)
-        if current_step:
-            record_step_finish(current_step, "failed", error_code=f"{type(e).__name__}"[:200])
-        if episode_id and not video_pilot and not (current() and current().upload()):
-            try:
-                update_episode(
-                    episode_id,
-                    status="failed",
-                    degraded_reason=";".join(degraded) if degraded else None,
+            if image_degraded:
+                degraded.append(image_degraded)
+            validate_image_assets(image_paths)
+            if not video_pilot:
+                record_step_finish(
+                    step,
+                    "success" if any(image_paths) else "skipped",
+                    error_code=image_degraded,
                 )
-            except Exception:
-                logger.exception("episode_failure_record_failed")
-        return 1
+            current_step = None
+
+            step = current_step = record_step_start(episode_id, "tts") if not video_pilot else None
+            tones = [beat.get("tts_tone") for beat in storyboard]
+            audio_paths, tts_degraded = (
+                synthesize_narrations(narrations, tones=tones, voice_name=GOC_VOICE, style_mode="speech_metadata")
+                if track == "GOC"
+                else synthesize_narrations(narrations, tones=tones, style_mode="speech_metadata")
+            )
+            if tts_degraded:
+                degraded.append(tts_degraded)
+            if not video_pilot:
+                record_step_finish(
+                    step,
+                    "success" if any(audio_paths) else "skipped",
+                    error_code=tts_degraded,
+                )
+            current_step = None
+
+            # 품질 저하를 기록만 하고 게시하면 텍스트 카드/무음 회차가 공개될 수 있다.
+            # 필수 미디어가 빠졌으면 렌더링 및 업로드를 진행하지 않는다.
+            validate_media_package(image_paths, audio_paths)
+
+            step = current_step = record_step_start(episode_id, "render") if not video_pilot else None
+            scenes = _build_scenes(storyboard, image_paths, audio_paths)
+            if current():
+                if script_data.get("story_validation_hash") != fingerprint(storyboard):
+                    raise ValidationError("validated_story_changed")
+            reserve("render", "final", script_data)
+            video_file = render_video(script_data, scenes=scenes, require_storyboard=True)
+            validate_rendered_video(video_file, min_seconds=MIN_PUBLISH_DURATION_SEC)
+            if not video_pilot:
+                update_episode(episode_id, status="rendered", video_path=video_file)
+            if not video_pilot:
+                record_step_finish(step, "success")
+            current_step = None
+
+            if video_pilot:
+                logger.info("video_pilot_finished video=%s upload=false episode_write=false control_write=%s", video_file, bool(current()))
+                return 0
+
+            step = current_step = record_step_start(episode_id, "upload")
+            if current():
+                from src.asset_store import save
+                from src.pipeline_control import fingerprint
+                if script_data.get("market_validation_hash") != fingerprint({k:v for k,v in script_data["market_snapshot"].items() if not k.startswith("_")}):
+                    raise ValidationError("market_snapshot_changed")
+                script_data["degraded_reason"] = ";".join(degraded) if degraded else None
+                save("video", "final", script_data, video_file)
+            video_id = upload_to_youtube(
+                video_file, script_data, youtube_service=youtube_service
+            )
+            if video_id:
+                final_status = "published_degraded" if degraded else "published"
+            else:
+                final_status = "rendered_no_upload"
+            update_episode(
+                episode_id,
+                status=final_status,
+                youtube_video_id=video_id,
+                degraded_reason=";".join(degraded) if degraded else None,
+            )
+            record_step_finish(step, "success" if video_id else "skipped")
+            current_step = None
+        except NoNewMarketSession as e:
+            # DN2026_0092: 휴장 스킵은 실패가 아니라 '발행할 새 시세가 없다'는 정상 판단이다.
+            # 회차·step 기록 전이므로 DB 에 남길 것이 없다.
+            logger.info("pipeline_skipped_no_new_session reason=%s", e)
+            return 0
+        except ValidationError as e:
+            # 검증 실패는 버그가 아니라 '발행하지 않기로 한 정상 판단'이다.
+            # traceback 대신 사유만 남기고, 부분 생성물이 있으면 실패로 기록한다.
+            logger.error("pipeline_aborted_validation reason=%s", e)
+            if current_step:
+                record_step_finish(current_step, "failed", error_code=str(e)[:200])
+            if episode_id and not video_pilot and not (current() and current().upload()):
+                try:
+                    update_episode(episode_id, status="aborted_validation", degraded_reason=str(e))
+                except Exception:
+                    logger.exception("episode_abort_record_failed")
+            return 1
+        except ControlError as e:
+            logger.error("pipeline_control_hold reason=%s details=%s", e, e.details)
+            if current_step:
+                record_step_finish(current_step, "failed", error_code=str(e)[:200])
+            return 1
+        except Exception as e:
+            logger.exception("pipeline_failed")
+            # 실패한 step 을 running 으로 방치하면 관측이 어긋난다 (Ep.1 upload 고아 사례)
+            if current_step:
+                record_step_finish(current_step, "failed", error_code=f"{type(e).__name__}"[:200])
+            if episode_id and not video_pilot and not (current() and current().upload()):
+                try:
+                    update_episode(
+                        episode_id,
+                        status="failed",
+                        degraded_reason=";".join(degraded) if degraded else None,
+                    )
+                except Exception:
+                    logger.exception("episode_failure_record_failed")
+            return 1
 
     if degraded:
         logger.warning("pipeline_degraded reasons=%s", ";".join(degraded))
@@ -376,7 +380,8 @@ def budget_video_pilot(track=None) -> int:
                                           model_name="gemini-3.1-flash-lite-image", image_size="1K")
         validate_image_assets(images, expected_slots=1)
         audio, _ = synthesize_narrations([caption], voice_name=GOC_VOICE if track == "GOC" else None,
-                                        model_name="gemini-3.8-flash-lite-tts", max_attempts=1)
+                                        model_name="gemini-3.8-flash-lite-tts", max_attempts=1,
+                                        style_mode="speech_metadata")
         if len(audio) != 1 or not audio[0]:
             raise ValidationError("미리보기 음성 생성 실패")
         reserve("render", "preview", script)
@@ -390,7 +395,24 @@ def budget_video_pilot(track=None) -> int:
         return 1
 
 
-RUN_TODAY_VERSION = "1.0.0"  # DN2026_0113: 휴장 진입 스킵 + 예비 예약 실행 게이트
+RUN_TODAY_VERSION = "1.1.0"  # 1.1.0: 예비 예약 새벽 선점 차단(KST min hour) (1.0.0 DN2026_0113)
+
+
+def _is_backup_window_open(now=None) -> bool:
+    """예비 cron 이 전날 지연으로 자정을 넘겨 새벽에 도착한 경우 본 실행 선점을 막는다."""
+    import os
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    raw = os.getenv("PIPELINE_BACKUP_MIN_KST_HOUR", "0").strip()
+    try:
+        min_hour = int(raw)
+    except ValueError:
+        min_hour = 0
+    if min_hour <= 0:
+        return True
+    now_kst = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo("Asia/Seoul"))
+    return now_kst.hour >= min_hour
 
 
 def _primary_already_started(track: str) -> bool:
@@ -424,6 +446,9 @@ def run_today() -> int:
         return 0
     track = select_daily_hero()
     if role == "backup":
+        if not _is_backup_window_open():
+            logger.info("pipeline_skipped_backup_too_early reason=before_backup_window track=%s", track)
+            return 0
         try:
             started = _primary_already_started(track)
         except Exception as e:  # noqa: BLE001 -- 판정 불가면 중복 과금 위험이 있어 진행하지 않는다

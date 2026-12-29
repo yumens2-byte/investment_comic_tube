@@ -9,6 +9,9 @@ DB 선기록 원칙 (2026-08-31 규약 적용):
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import copy
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -17,6 +20,26 @@ from src.db_client import get_client
 from src.log_mask import mask_id, redact  # DN2026_0118
 
 logger = logging.getLogger(__name__)
+
+_episode_state_cache: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "episode_state_cache", default=None
+)
+
+
+@contextlib.contextmanager
+def episode_state_cache():
+    """한 번의 파이프라인 실행 안에서 직전 발행 회차 조회(3회 중복)를 1회로 묶는다."""
+    token = _episode_state_cache.set({})
+    try:
+        yield
+    finally:
+        _episode_state_cache.reset(token)
+
+
+def invalidate_episode_state_cache() -> None:
+    box = _episode_state_cache.get()
+    if box is not None:
+        box.clear()
 
 # 에피소드가 하나도 없을 때의 기준값. next_ep = 이 값 + 1 이므로 0 이면 1화부터 시작한다.
 DEFAULT_STATE = {
@@ -62,6 +85,10 @@ def _without_fallback_story(story_state, degraded_reason):
 
 def fetch_latest_episode_state() -> dict:
     """가장 최근 발행 상태를 조회한다. 빈 테이블에서만 기본값을 반환한다."""
+    box = _episode_state_cache.get()
+    if box is not None and "latest" in box:
+        return copy.deepcopy(box["latest"])
+
     logger.info("episode_state_fetch_started backend=supabase")
     try:
         client = get_client()
@@ -82,7 +109,10 @@ def fetch_latest_episode_state() -> dict:
     rows = result.data or []
     if not rows:
         logger.info("episode_state_fetch_finished rows=0 -- using default")
-        return dict(DEFAULT_STATE)
+        state = dict(DEFAULT_STATE)
+        if box is not None:
+            box["latest"] = copy.deepcopy(state)
+        return state
 
     latest = rows[0]
     state = dict(DEFAULT_STATE)
@@ -97,6 +127,8 @@ def fetch_latest_episode_state() -> dict:
         state["villain"],
         state["story_state"] is not None,
     )
+    if box is not None:
+        box["latest"] = copy.deepcopy(state)
     return state
 
 
@@ -160,6 +192,7 @@ def start_episode(script_data: dict) -> str:
             "updated_at": now,
         }
     ).execute()
+    invalidate_episode_state_cache()
     logger.info("episode_start_finished id=%s", mask_id(episode_id))
     return episode_id
 
@@ -177,6 +210,7 @@ def update_episode(episode_id: str, **fields) -> None:
     rows = result.data or []
     if len(rows) != 1 or rows[0].get("id") != episode_id:
         raise EpisodeUpdateConflict(f"episode update affected {len(rows)} rows: {mask_id(episode_id)}")
+    invalidate_episode_state_cache()
     logger.info("episode_update_finished id=%s status=%s", mask_id(episode_id), fields.get("status"))
 
 
@@ -221,21 +255,25 @@ def record_step_finish(step_run_id: str | None, status: str, error_code: str | N
                        redact(e, step_run_id))
 
 
-def has_published_today() -> bool:
-    """오늘(UTC) 이미 발행된 회차가 있는지 확인한다.
+def has_published_today(now: datetime | None = None) -> bool:
+    """오늘(KST 기준) 이미 발행된 회차가 있는지 확인한다.
 
-    같은 날 재실행하면 동일 시세를 받아 사실상 같은 이야기가 두 번 생성된다
-    (Ep.1/Ep.2 가 31분 간격으로 완전히 같은 시장 데이터를 가진 사례).
+    본 예약이 화~토 KST 07:31(전날 UTC 22:31)에 돌므로 UTC 날짜로 비교하면
+    전날 KST 09:30(당일 UTC 00:30) 지연 발행과 같은 UTC 날짜로 오인된다.
+    pipeline_slots(kst_date)·us_session_day_for 와 동일하게 KST 00:00(UTC 환산)을 기준으로 삼는다.
     조회 실패 시 중복 여부를 판단할 수 없으므로 파이프라인을 중단한다.
     """
-    today = datetime.now(timezone.utc).date().isoformat()
+    from zoneinfo import ZoneInfo
+
+    now_kst = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo("Asia/Seoul"))
+    kst_day_start_utc = now_kst.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
     try:
         client = get_client()
         result = (
             client.table("episodes")
             .select("episode_no, market_as_of")
             .in_("status", PUBLISHED_STATUSES)
-            .gte("market_as_of", today)
+            .gte("market_as_of", kst_day_start_utc)
             .limit(1)
             .execute()
         )

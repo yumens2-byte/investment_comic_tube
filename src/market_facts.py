@@ -9,13 +9,14 @@ from src.pipeline_control import fingerprint
 
 VERSION = '1.1.0'  # DN2026_0089: resolve 토큰 뒤 조사 받침 보정
 
-KEYS = ('TNX', 'VIX', 'NASDAQ', 'SPX', 'DXY', 'GOLD', 'OIL')
+KEYS = ('TNX', 'VIX', 'NASDAQ', 'SPX', 'DXY', 'GOLD', 'OIL', 'SOXX', 'IWM', 'TLT')
 REQUIRED = KEYS[:5]
 LABELS = {'TNX': '미 10년물 금리', 'VIX': 'VIX', 'NASDAQ': '나스닥',
-          'SPX': 'S&P 500', 'DXY': '달러인덱스', 'GOLD': '금 선물', 'OIL': 'WTI 선물'}
+          'SPX': 'S&P 500', 'DXY': '달러인덱스', 'GOLD': '금 선물', 'OIL': 'WTI 선물',
+          'SOXX': '반도체 ETF', 'IWM': '러셀2000 ETF', 'TLT': '미 장기국채 ETF'}
 TOKEN = re.compile(r'\{\{FACT:([A-Z]+)\.(close|change_pct)\}\}')
 # 지표 이름 자체에 포함된 숫자. 수치 주장이 아니므로 숫자 검사 전에 제거한다.
-LABEL_NUMERALS = re.compile(r'10\s*년물|S\s*&\s*P\s*500')
+LABEL_NUMERALS = re.compile(r'10\s*년물|S\s*&\s*P\s*500|러셀\s*2000')
 # 수량 주장 검사(2026-10-03 오탐 수정).
 # - 한자어 숫자 한 글자 + 원/배는 '구원', '영원', '일원' 같은 일반 어휘와 구분할 수 없어
 #   두 글자 이상이거나 자릿수(십·백·천·만·억)를 포함할 때만 수량으로 본다.
@@ -37,6 +38,9 @@ LABEL_SYNONYMS = {
     'DXY': r'달러\s*인덱스|달러\s*지수',
     'GOLD': r'금\s*선물|금값|금',
     'OIL': r'WTI(?:\s*선물)?|국제\s*유가|유가',
+    'SOXX': r'반도체\s*ETF|SOXX',
+    'IWM': r'러셀\s*2000(?:\s*ETF)?|IWM',
+    'TLT': r'(?:미\s*)?장기\s*국채\s*ETF|TLT',
 }
 # 단위는 토큰 밖에서 쓸 수 없다.
 UNIT_OUTSIDE = re.compile(r'퍼센트|%')
@@ -110,7 +114,7 @@ def fact(key, field, snapshot):
     if field == 'change_pct':
         direction = '상승' if number > 0 else '하락' if number < 0 else '보합'
         return f'{LABELS[key]} {display(abs(number))}% {direction}'
-    unit = '%' if key == 'TNX' else '달러' if key in ('GOLD', 'OIL') else ''
+    unit = '%' if key == 'TNX' else '달러' if key in ('GOLD', 'OIL', 'SOXX', 'IWM', 'TLT') else ''
     return f'{LABELS[key]} {display(number)}{unit}'
 
 

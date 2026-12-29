@@ -272,6 +272,7 @@ def build_description(metadata: dict) -> str:
     blocks.append(
         (f"🪽 EDT Universe · GOC Ep.{episode} · {theme}\n" if hero == "GOC" else
          f"🐯 EDT Universe Ep.{episode} · {theme}\n") +
+        "⏰ 매일 오전 8시 30분(KST) 새 편 공개 · 구독하고 오늘 시장을 놓치지 마세요\n"
         "본 콘텐츠는 정보 제공 및 교육 목적이며, 특정 종목의 매수·매도를 권유하지 않습니다."
     )
 
@@ -419,6 +420,75 @@ def add_to_playlist(youtube, video_id: str, title: str = PLAYLIST_TITLE) -> str 
     return playlist_id
 
 
+def resolve_publish_schedule(privacy: str, now=None) -> tuple[str, str | None]:
+    """출근길 고정 시각 예약 발행(private + publishAt)을 계산한다.
+
+    YOUTUBE_PUBLISH_TIME_KST(예: '08:30')가 설정돼 있고 공개 대상(public)이며
+    목표 시각까지 2분 이상 남았으면 ('private', RFC3339 UTC publishAt)을 반환한다.
+    이미 지났거나 미설정이면 (privacy, None)으로 즉시 발행한다.
+    """
+    target_hm = (os.getenv("YOUTUBE_PUBLISH_TIME_KST") or "").strip()
+    if privacy != "public" or not target_hm:
+        return privacy, None
+    try:
+        hour_s, min_s = target_hm.split(":", 1)
+        hour, minute = int(hour_s), int(min_s)
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            return privacy, None
+    except ValueError:
+        return privacy, None
+
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+
+    kst = ZoneInfo("Asia/Seoul")
+    now_kst = (now or datetime.now(timezone.utc)).astimezone(kst)
+    target_kst = now_kst.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if now_kst >= target_kst - timedelta(minutes=2):
+        return privacy, None
+    publish_at = target_kst.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return "private", publish_at
+
+
+def post_cta_comment(youtube, video_id: str, playlist_id: str | None, metadata: dict) -> bool:
+    """업로드 직후 시리즈 재생목록·참여 질문 CTA 첫 댓글을 등록한다(best-effort)."""
+    playlist_line = (
+        f"▶ 전편 모아보기: https://www.youtube.com/playlist?list={playlist_id}"
+        if playlist_id
+        else f"▶ 전편은 채널 재생목록 「{PLAYLIST_TITLE}」에서 이어 볼 수 있습니다."
+    )
+    text = (
+        "오늘 미장 시그널, 여러분의 대응 전략은 무엇인가요?\n"
+        "매일 아침 8시 30분(KST) 새 편 공개 · 구독하고 놓치지 마세요!\n"
+        f"{playlist_line}"
+    )
+    try:
+        youtube.commentThreads().insert(
+            part="snippet",
+            body={
+                "snippet": {
+                    "videoId": video_id,
+                    "topLevelComment": {"snippet": {"textOriginal": text}},
+                }
+            },
+        ).execute()
+    except HttpError as e:
+        logger.warning(
+            "cta_comment_failed video_id=%s status=%s reason=%s",
+            _mask_id(video_id), getattr(e, "status_code", "?"), _redact(e, video_id, playlist_id),
+        )
+        return False
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "cta_comment_failed video_id=%s reason=%s: %s",
+            _mask_id(video_id), type(e).__name__, _redact(e, video_id, playlist_id),
+        )
+        return False
+
+    logger.info("cta_comment_posted video_id=%s", _mask_id(video_id))
+    return True
+
+
 def upload_to_youtube(video_path, metadata, *, youtube_service=_YOUTUBE_SERVICE_UNSET):
     title = build_title(metadata)
     logger.info("youtube_upload_preparing title=%r", title)
@@ -434,6 +504,17 @@ def upload_to_youtube(video_path, metadata, *, youtube_service=_YOUTUBE_SERVICE_
     if not youtube:
         return None
 
+    requested_privacy = metadata.get("privacy") or os.getenv("YOUTUBE_DEFAULT_PRIVACY", "private")
+    effective_privacy, publish_at = resolve_publish_schedule(requested_privacy)
+    status_body = {
+        "privacyStatus": effective_privacy,
+        "selfDeclaredMadeForKids": False,
+    }
+    if publish_at:
+        status_body["publishAt"] = publish_at
+        logger.info("youtube_publish_scheduled publish_at=%s target_kst=%s",
+                    publish_at, os.getenv("YOUTUBE_PUBLISH_TIME_KST", ""))
+
     body = {
         "snippet": {
             "title": title,
@@ -443,10 +524,7 @@ def upload_to_youtube(video_path, metadata, *, youtube_service=_YOUTUBE_SERVICE_
             ),
             "categoryId": "27"
         },
-        "status": {
-            "privacyStatus": metadata.get("privacy") or os.getenv("YOUTUBE_DEFAULT_PRIVACY", "private"),
-            "selfDeclaredMadeForKids": False,
-        }
+        "status": status_body,
     }
 
     from src.pipeline_control import current
@@ -467,7 +545,7 @@ def upload_to_youtube(video_path, metadata, *, youtube_service=_YOUTUBE_SERVICE_
         _post_upload(youtube, video_id, metadata)
         return video_id
 
-    media = MediaFileUpload(video_path, mimetype="video/mp4", resumable=True, chunksize=1024*1024)
+    media = MediaFileUpload(video_path, mimetype="video/mp4", resumable=True, chunksize=8 * 1024 * 1024)
     request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
     
     response = None
@@ -491,7 +569,7 @@ def upload_to_youtube(video_path, metadata, *, youtube_service=_YOUTUBE_SERVICE_
 
 
 def _post_upload(youtube, video_id, metadata: dict) -> None:
-    """업로드 후 썸네일·재생목록. 실패해도 발행은 유지한다.
+    """업로드 후 썸네일·재생목록·선택 CTA 댓글. 실패해도 발행은 유지한다.
 
     DN2026_0117: metadata skip_thumbnail / skip_playlist 가 참이면 호출하지 않는다(기본 False — 일간 라인 불변).
     CAST 는 둘 다 끈다(채널 휴대전화 인증 미완료로 썸네일 403, 재생목록 미사용 — 회장 결정).
@@ -501,8 +579,14 @@ def _post_upload(youtube, video_id, metadata: dict) -> None:
     else:
         # 썸네일: 영상 첫 장면(훅 클로즈업)을 사용한다.
         set_thumbnail(youtube, video_id, metadata.get("thumbnail_source") or "artifacts/images/scene_0.png")
+    playlist_id = None
     if metadata.get("skip_playlist") is True:
         logger.info("playlist_skipped video_id=%s", _mask_id(video_id))
     else:
         # 재생목록: 없으면 생성 후 추가.
-        add_to_playlist(youtube, video_id)
+        playlist_id = add_to_playlist(youtube, video_id)
+    if (
+        os.getenv("YOUTUBE_AUTO_CTA_COMMENT", "").strip().lower() == "true"
+        and metadata.get("skip_comment") is not True
+    ):
+        post_cta_comment(youtube, video_id, playlist_id, metadata)

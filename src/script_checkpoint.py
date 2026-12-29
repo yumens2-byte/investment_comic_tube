@@ -60,9 +60,12 @@ def pin_market(track, snapshot):
     return pinned
 
 
-def response(client, generate, asset, ordinal, *, model, contents):
+def response(client, generate, asset, ordinal, *, model, contents, config=None):
     if not current():
-        return generate(client, "text", asset, model=model, contents=contents)
+        kwargs = {"model": model, "contents": contents}
+        if config is not None:
+            kwargs["config"] = config
+        return generate(client, "text", asset, **kwargs)
     # One logical stage per day; old responses are preserved across policy changes.
     # Context binds raw facts/previous state. Revalidation always uses current policy.
     context = read_json("script-context", "generation", {"schema_version": 1})
@@ -73,7 +76,10 @@ def response(client, generate, asset, ordinal, *, model, contents):
     saved = read_json("text-response", key, inputs)
     if saved is not None:
         return SimpleNamespace(text=saved["text"])
-    result = generate(client, "text", asset, model=model, contents=contents)
+    kwargs = {"model": model, "contents": contents}
+    if config is not None:
+        kwargs["config"] = config
+    result = generate(client, "text", asset, **kwargs)
     text = result.text or ""
     write_json("text-response", key, inputs,
                {"text": text, "model": model, "prompt_hash": fingerprint(contents)})
