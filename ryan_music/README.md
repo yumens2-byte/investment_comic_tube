@@ -57,10 +57,31 @@ python -m ryan_music.ops_bridge --action playlists
    ```
 3. **1차 검증**: `ryan-music-ops-bridge`에서 `action=probe` → `action=playlists` (`dry_run=true` → `false`) 순으로 확인.
 
-## 5. 롤백
+## 5. 3-Tier 캐논 캐릭터 MV 확장 (`mv_generator.py`)
+
+기존 YouTube 확정 레퍼런스(`assets/refs/ref_edt_rcl07b.png`, `ref_fg01_v3.png`, `ref_lev01.png` 및 `src/cast/_canon_data.json`)를 **읽기 전용**으로 참조하고, 본캐 개발자 레퍼런스(`ryan_music/refs/ref_main_dev.png`)를 더해 곡 분위기에 맞는 4컷 캐릭터 영상을 생성합니다.
+
+- **Tier 1 (`--tier 2.5d`, 약 \$0.27/편)**: 4컷 9:16 키프레임 → FFmpeg 2.5D Ken Burns(줌/팬) + 컷 전환 비트 플래시 + 세이프존 자막·스펙트럼 + `-14 LUFS`
+- **Tier 2 (`--tier i2v`, 약 \$1.71/편)**: 4컷 키프레임 → `fal_client` i2v 4컷 × 6초
+- **Tier 3 (`--tier loop`, 약 \$0.43/곡)**: 3분/32분 플레이리스트용 16:9 6초 심리스 루프
+- **캐논 락 린터 (`mood_storyboard.py`)**: EDT 미등장 컷의 `D emblem` 차단, LEV-01 수인/기계갑주 금지, FG-01 단발/포니테일 금지, 화면 텍스트·립싱크 금지 강제.
+- **비용 가드 (`CostGuard`)**: `RYAN_MV_RUN_CAP_USD`(기본 `\$2.50`), `RYAN_MV_MONTH_CAP_USD`(기본 `\$15.00`) 초과 시 유료 API 호출 전 차단.
+
+```bash
+# 스토리보드·캐논 린트·예상 비용 점검 (유료 호출 0회)
+python -m ryan_music.mv_generator --track rise_up_edt --tier 2.5d
+
+# 로컬 키프레임 4장으로 2.5D 캐릭터 쇼츠 MV 렌더링 ($0 API)
+python -m ryan_music.mv_generator \
+  --track rise_up_edt --tier 2.5d \
+  --audio-file /path/to/rise_up_edt.mp4 \
+  --keyframes-dir /path/to/cut1_to_cut4_dir
+```
+
+## 6. 롤백
 
 기존 파일을 수정하지 않았으므로 아래 한 줄로 완전히 제거됩니다:
 
 ```bash
-rm -rf ryan_music tests/test_ryan_music.py artifacts/ryan_music
+rm -rf ryan_music tests/test_ryan_music.py tests/test_ryan_music_mv.py artifacts/ryan_music
 ```
