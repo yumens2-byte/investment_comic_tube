@@ -1,0 +1,274 @@
+{
+  "channel": {
+    "name": "RYAN RYU | EDT 세계관·음악",
+    "artist": "RYU RYAN",
+    "season1_playlist_url": "https://www.youtube.com/playlist?list=PLTfo3Az7kHcM",
+    "playlist_32m_title": "새벽 코딩·미장 보면서 듣는 32분 플레이리스트 | 락·로파이 11트랙 (EDT UNIVERSE)"
+  },
+  "covers": {
+    "cover_edt_comics": {
+      "drive_id": "1QuuZS8DvYfK-N5zn-N9K9ubmLKZf79vW",
+      "filename": "cover_edt_comics_3000.jpg"
+    },
+    "cover_main_dev": {
+      "drive_id": "1A7t0gfBZOUaYDiRg5D6B5HTmxddenVk1",
+      "filename": "cover_main_dev_3000.jpg"
+    },
+    "visual_week1_desk": {
+      "drive_id": "1VJ8q0YiiiosdIGU2hB1nTQjN5u6jTq4C",
+      "filename": "2027-W01_sunday_visual_card.jpg"
+    }
+  },
+  "tracks": [
+    {
+      "slug": "rise_up_edt",
+      "title": "Rise Up, EDT",
+      "release": "EDT UNIVERSE 26y",
+      "release_date": "2027-01-15",
+      "persona": "edt_comics",
+      "genre": "J-Rock",
+      "duration_sec": 188.0,
+      "playlist_chapter": "00:00",
+      "drive_id": "1TYNQsS051b28Ngm0png6glRPbrGw75jE",
+      "cover_key": "cover_edt_comics",
+      "target_playlist_slug": "shorts_ost",
+      "shorts_preset": {
+        "pill_text": "EDT UNIVERSE 메인 OST",
+        "hook_line1": "폭락장 버티는 새벽,",
+        "hook_line2": "심장 뛰게 만드는 J-Rock 응원가",
+        "subtitle": "RYU RYAN · EDT UNIVERSE 26y (01.15 발매)",
+        "cta_text": "32분 플리 1번 트랙 · 아래 관련 동영상 ▼",
+        "accent_primary": [255, 94, 58],
+        "accent_secondary": [255, 209, 102],
+        "min_start_sec": 28.0,
+        "youtube_title": "폭락장 버티는 새벽, 심장 뛰게 만드는 J-Rock 응원가 🔥 Rise Up, EDT #EDTUNIVERSE #Shorts",
+        "tags": ["EDTUNIVERSE", "JRock", "투자히어로", "작업음악", "운동플리", "미국주식", "AI음악", "Shorts"]
+      }
+    },
+    {
+      "slug": "close_the_bell",
+      "title": "Close the Bell",
+      "release": "EDT UNIVERSE 26y",
+      "release_date": "2027-01-15",
+      "persona": "edt_comics",
+      "genre": "Electric Piano / Alternative",
+      "duration_sec": 203.6,
+      "playlist_chapter": "03:08",
+      "drive_id": "1j3e1sKtYbgrvy8fFYcYF3YzSjFEP867J",
+      "cover_key": "visual_week1_desk",
+      "target_playlist_slug": "shorts_ost",
+      "shorts_preset": {
+        "pill_text": "미장 장 마감 BGM",
+        "hook_line1": "미국장 마감종 울린 새벽,",
+        "hook_line2": "이어폰 꽂으면 나오는 피아노",
+        "subtitle": "RYU RYAN · EDT UNIVERSE 26y (01.15 발매)",
+        "cta_text": "32분 플리 03:08 · 아래 관련 동영상 ▼",
+        "accent_primary": [255, 140, 66],
+        "accent_secondary": [56, 189, 248],
+        "min_start_sec": 32.0,
+        "youtube_title": "미국장 마감종 울린 새벽, 이어폰 꽂으면 나오는 피아노 🎹 Close the Bell #미장 #플레이리스트 #Shorts",
+        "tags": ["미국주식", "미장", "트레이딩BGM", "새벽감성", "피아노플리", "EDTUNIVERSE", "CloseTheBell", "Shorts"]
+      }
+    },
+    {
+      "slug": "after_the_bell",
+      "title": "종이 울린 뒤에",
+      "release": "EDT UNIVERSE 26y",
+      "release_date": "2027-01-15",
+      "persona": "edt_comics",
+      "genre": "Alternative",
+      "duration_sec": 176.8,
+      "playlist_chapter": "06:31",
+      "drive_id": "1Q4VlWgNDcbdmJUKj8CyTpmkC7WjXzC9w",
+      "cover_key": "visual_week1_desk",
+      "target_playlist_slug": "shorts_ost",
+      "shorts_preset": {
+        "pill_text": "장 마감 후 여운 플리",
+        "hook_line1": "차트 닫고 불 끈 새벽,",
+        "hook_line2": "마음을 정리해 주는 얼터너티브",
+        "subtitle": "RYU RYAN · EDT UNIVERSE 26y (01.15 발매)",
+        "cta_text": "32분 플리 06:31 · 아래 관련 동영상 ▼",
+        "accent_primary": [129, 140, 248],
+        "accent_secondary": [56, 189, 248],
+        "min_start_sec": 28.0,
+        "youtube_title": "차트 닫고 불 끈 새벽, 마음 정리해 주는 노래 🌙 종이 울린 뒤에 #새벽플리 #미장 #Shorts",
+        "tags": ["새벽플리", "얼터너티브", "미국주식", "퇴근후음악", "EDTUNIVERSE", "AI음악", "Shorts"]
+      }
+    },
+    {
+      "slug": "pan_ggan_nom",
+      "title": "판을 깐 놈",
+      "release": "EDT UNIVERSE 26y",
+      "release_date": "2027-01-15",
+      "persona": "edt_comics",
+      "genre": "Hip-Hop",
+      "duration_sec": 206.4,
+      "playlist_chapter": "09:28",
+      "drive_id": "1ewnp3oiBskGEFSLv1bAivXD_dH7cUfC8",
+      "cover_key": "cover_edt_comics",
+      "target_playlist_slug": "shorts_ost",
+      "shorts_preset": {
+        "pill_text": "EDT 세계관 힙합 트랙",
+        "hook_line1": "세 번의 판을 흔든 건 누구인가,",
+        "hook_line2": "차트 뒤 보이지 않는 손의 비트",
+        "subtitle": "RYU RYAN · EDT UNIVERSE 26y (01.15 발매)",
+        "cta_text": "32분 플리 09:28 · 아래 관련 동영상 ▼",
+        "accent_primary": [244, 63, 94],
+        "accent_secondary": [251, 191, 36],
+        "min_start_sec": 30.0,
+        "youtube_title": "차트 뒤 보이지 않는 손을 그린 힙합 비트 🎤 판을 깐 놈 | EDT UNIVERSE #힙합 #Shorts",
+        "tags": ["힙합", "EDTUNIVERSE", "투자코믹스", "작업음악", "AI음악", "Shorts"]
+      }
+    },
+    {
+      "slug": "jang_close",
+      "title": "장이 닫히면",
+      "release": "EDT UNIVERSE 26y",
+      "release_date": "2027-01-15",
+      "persona": "edt_comics",
+      "genre": "Alternative Rock",
+      "duration_sec": 176.4,
+      "playlist_chapter": "12:54",
+      "drive_id": "1Ex79EOs0gF7BnSF9vVetYZ5xwEYR4D8X",
+      "cover_key": "cover_edt_comics",
+      "target_playlist_slug": "shorts_ost",
+      "shorts_preset": {
+        "pill_text": "새벽 락 · 작업 플리",
+        "hook_line1": "장이 닫히면 끝이 아니라,",
+        "hook_line2": "내일의 다음 장이 열린다",
+        "subtitle": "RYU RYAN · EDT UNIVERSE 26y (01.15 발매)",
+        "cta_text": "32분 플리 12:54 · 아래 관련 동영상 ▼",
+        "accent_primary": [99, 102, 241],
+        "accent_secondary": [236, 72, 153],
+        "min_start_sec": 28.0,
+        "youtube_title": "장이 닫히면 다음 장이 열린다 🎸 새벽 얼터너티브 락 | 장이 닫히면 #락플리 #미장 #Shorts",
+        "tags": ["얼터너티브락", "새벽작업음악", "미장", "EDTUNIVERSE", "플레이리스트", "Shorts"]
+      }
+    },
+    {
+      "slug": "palm_knows",
+      "title": "손금은 알고 있다",
+      "release": "EDT UNIVERSE 26y",
+      "release_date": "2027-01-15",
+      "persona": "edt_comics",
+      "genre": "Cinematic",
+      "duration_sec": 141.6,
+      "playlist_chapter": "15:51",
+      "drive_id": "1tk5EzxxNT5puIQA4ykNfMfErKJL_c2Zi",
+      "cover_key": "visual_week1_desk",
+      "target_playlist_slug": "shorts_ost",
+      "shorts_preset": {
+        "pill_text": "15년 금융개발자의 밤",
+        "hook_line1": "낮에는 금융개발자, 밤에는 부캐,",
+        "hook_line2": "15년의 밤을 담은 시네마틱 OST",
+        "subtitle": "RYU RYAN · EDT UNIVERSE 26y (01.15 발매)",
+        "cta_text": "32분 플리 15:51 · 아래 관련 동영상 ▼",
+        "accent_primary": [245, 158, 11],
+        "accent_secondary": [148, 163, 184],
+        "min_start_sec": 22.0,
+        "youtube_title": "15년차 금융개발자의 밤을 담은 시네마틱 OST 🎻 손금은 알고 있다 #개발자 #EDTUNIVERSE #Shorts",
+        "tags": ["시네마틱", "금융개발자", "개발자감성", "EDTUNIVERSE", "OST", "Shorts"]
+      }
+    },
+    {
+      "slug": "leverage_man",
+      "title": "레버리지맨",
+      "release": "EDT UNIVERSE 26y",
+      "release_date": "2027-01-15",
+      "persona": "edt_comics",
+      "genre": "Punk Rock",
+      "duration_sec": 148.4,
+      "playlist_chapter": "18:12",
+      "drive_id": "1atGjpwFxzO4gHz1unphryGlNzpnL-6d9",
+      "cover_key": "cover_edt_comics",
+      "target_playlist_slug": "shorts_ost",
+      "shorts_preset": {
+        "pill_text": "각성 펑크락 OST",
+        "hook_line1": "새벽 졸음 한 방에 날리는",
+        "hook_line2": "부캐 폭주 펑크락 · 레버리지맨",
+        "subtitle": "RYU RYAN · EDT UNIVERSE 26y (01.15 발매)",
+        "cta_text": "32분 플리 18:12 · 아래 관련 동영상 ▼",
+        "accent_primary": [239, 68, 68],
+        "accent_secondary": [250, 204, 21],
+        "min_start_sec": 24.0,
+        "youtube_title": "새벽 졸음 한 방에 날리는 펑크락 ⚡ 레버리지맨 | EDT UNIVERSE #펑크락 #운동플리 #Shorts",
+        "tags": ["펑크락", "레버리지맨", "EDTUNIVERSE", "각성음악", "운동BGM", "Shorts"]
+      }
+    },
+    {
+      "slug": "four_shadows",
+      "title": "네 그림자 넷",
+      "release": "EDT UNIVERSE 26y",
+      "release_date": "2027-01-15",
+      "persona": "edt_comics",
+      "genre": "Horror Rap",
+      "duration_sec": 254.4,
+      "playlist_chapter": "20:41",
+      "drive_id": "1f_ROKciz8zW9bt_qq0wFYmlbPSPcJCzo",
+      "cover_key": "cover_edt_comics",
+      "target_playlist_slug": "shorts_ost",
+      "shorts_preset": {
+        "pill_text": "다크 호러랩 피날레",
+        "hook_line1": "변동성 폭풍이 몰려오는 밤,",
+        "hook_line2": "어둠 속 네 그림자의 카운트다운",
+        "subtitle": "RYU RYAN · EDT UNIVERSE 26y (01.15 발매)",
+        "cta_text": "32분 플리 20:41 · 아래 관련 동영상 ▼",
+        "accent_primary": [168, 85, 247],
+        "accent_secondary": [244, 63, 94],
+        "min_start_sec": 35.0,
+        "youtube_title": "변동성 폭풍의 밤, 다크 호러랩 피날레 🌑 네 그림자 넷 | EDT UNIVERSE #호러랩 #Shorts",
+        "tags": ["호러랩", "다크힙합", "EDTUNIVERSE", "빌런테마", "AI음악", "Shorts"]
+      }
+    },
+    {
+      "slug": "background_process",
+      "title": "Background Process",
+      "release": "RECOMPILE",
+      "release_date": "2027-01-29",
+      "persona": "main_dev",
+      "genre": "Indie Rock",
+      "duration_sec": 201.9,
+      "playlist_chapter": null,
+      "drive_id": "10XYPby1c5gJXITpy3GU2Gh8U_Yy0Hprs",
+      "cover_key": "cover_main_dev",
+      "target_playlist_slug": "recompile_dev",
+      "shorts_preset": {
+        "pill_text": "개발자 야근·집중 플리",
+        "hook_line1": "퇴근 후에도 머릿속에서",
+        "hook_line2": "계속 돌아가는 Background Process",
+        "subtitle": "RYU RYAN · RECOMPILE (2027.01.29 발매)",
+        "cta_text": "32분 작업실 플리 · 아래 관련 동영상 ▼",
+        "accent_primary": [56, 189, 248],
+        "accent_secondary": [255, 184, 77],
+        "min_start_sec": 32.0,
+        "youtube_title": "퇴근 후에도 머릿속에서 도는 노래 💻 Background Process | 개발자 코딩 플리 #코딩플리 #Shorts",
+        "tags": ["코딩플리", "개발자", "인디락", "작업음악", "RECOMPILE", "RYURYAN", "Shorts"]
+      }
+    },
+    {
+      "slug": "recompile",
+      "title": "다시, 컴파일 (Recompile)",
+      "release": "RECOMPILE",
+      "release_date": "2027-01-29",
+      "persona": "main_dev",
+      "genre": "Indie Rock / Lo-Fi",
+      "duration_sec": 192.8,
+      "playlist_chapter": null,
+      "drive_id": "13_caFKdnZlnT8MGDdJIDkh_numgUOUNV",
+      "cover_key": "cover_main_dev",
+      "target_playlist_slug": "recompile_dev",
+      "shorts_preset": {
+        "pill_text": "새벽 4시 코딩 플리",
+        "hook_line1": "새벽 4시, 빌드 에러 잡히는 순간",
+        "hook_line2": "터지는 인디락 · 로파이",
+        "subtitle": "RYU RYAN · RECOMPILE (2027.01.29 발매)",
+        "cta_text": "32분 작업실 플리 · 아래 관련 동영상 ▼",
+        "accent_primary": [255, 184, 77],
+        "accent_secondary": [77, 208, 225],
+        "min_start_sec": 35.0,
+        "youtube_title": "새벽 4시 빌드 에러 잡히는 순간 듣는 노래 💻 다시, 컴파일 #코딩플리 #로파이 #Shorts",
+        "tags": ["코딩플리", "개발자브이로그", "새벽작업음악", "인디락", "로파이", "RECOMPILE", "EDTUNIVERSE", "Shorts"]
+      }
+    }
+  ]
+}
