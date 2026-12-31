@@ -1,0 +1,110 @@
+# RYAN RYU | EDT 세계관·음악 — 3-Tier 캐논 캐릭터 MV 생성 워크플로 (신규, 스테이징)
+#
+# [활성화 방법]
+#   저장소 관리자가 이 파일을 `.github/workflows/ryan_music_character_mv.yml` 로 이동하면 활성화됩니다.
+#
+# [안전장치]
+#   - 기존 `assets/refs/` · `src/cast/_canon_data.json` 은 읽기 전용 참조만 수행합니다.
+#   - 기본값은 `generate_assets=false` (스토리보드·캐논 린트·예상 비용 점검만, 유료 호출 0회).
+#   - 회당 상한(`RYAN_MV_RUN_CAP_USD`, 기본 $2.50) 및 월 상한(`RYAN_MV_MONTH_CAP_USD`, 기본 $15.00)
+#     초과 시 유료 API 호출 전에 즉시 차단됩니다.
+
+name: ryan-music-character-mv
+
+"on":
+  workflow_dispatch:
+    inputs:
+      track:
+        description: "ryan_music/catalog.json 의 트랙 슬러그"
+        required: true
+        type: choice
+        default: rise_up_edt
+        options:
+          - rise_up_edt
+          - close_the_bell
+          - after_the_bell
+          - pan_ggan_nom
+          - jang_close
+          - palm_knows
+          - leverage_man
+          - four_shadows
+          - background_process
+          - recompile
+      tier:
+        description: "생성 티어 (2.5d ≈ $0.27 / i2v ≈ $1.71 / loop ≈ $0.43)"
+        required: true
+        type: choice
+        default: "2.5d"
+        options:
+          - "2.5d"
+          - "i2v"
+          - "loop"
+      generate_assets:
+        description: "true 면 유료 Gemini/fal API 호출 허용, false 면 스토리보드·린트·비용 점검만"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ryan-music-character-mv
+  cancel-in-progress: false
+
+jobs:
+  mv-generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install FFmpeg and CJK fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fontconfig fonts-noto-cjk
+
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Restore MV cost ledger cache
+        uses: actions/cache@v4
+        with:
+          path: artifacts/ryan_music/mv_cost_ledger.json
+          key: ryan-music-mv-cost-${{ github.run_id }}
+          restore-keys: |
+            ryan-music-mv-cost-
+
+      - name: Run 3-Tier Character MV pipeline
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FAL_AI_KEY: ${{ secrets.FAL_AI_KEY }}
+          FAL_KEY: ${{ secrets.FAL_AI_KEY }}
+          RYAN_MV_RUN_CAP_USD: ${{ vars.RYAN_MV_RUN_CAP_USD || '2.50' }}
+          RYAN_MV_MONTH_CAP_USD: ${{ vars.RYAN_MV_MONTH_CAP_USD || '15.00' }}
+        run: |
+          ARGS=(
+            --track "${{ inputs.track }}"
+            --tier "${{ inputs.tier }}"
+            --output-dir "artifacts/ryan_music/mv"
+            --cost-ledger "artifacts/ryan_music/mv_cost_ledger.json"
+          )
+          if [ "${{ inputs.generate_assets }}" = "true" ]; then
+            ARGS+=(--generate-assets)
+          fi
+          python -m ryan_music.mv_generator "${ARGS[@]}" | tee artifacts/ryan_music/mv_result.json
+
+      - name: Upload MV artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ryan-music-mv-${{ inputs.track }}-${{ inputs.tier }}-${{ github.run_id }}
+          path: artifacts/ryan_music/
+          retention-days: 14
