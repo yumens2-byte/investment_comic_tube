@@ -1,0 +1,132 @@
+# RYAN RYU | EDT 세계관·음악 — Music-to-Shorts 자동 클리퍼 & 예약 발행 워크플로
+#
+# [활성화 방법]
+#   PR #32 / #34 와 동일한 스테이징 방식입니다.
+#   저장소 관리자가 이 파일을 `.github/workflows/ryan_music_shorts.yml` 로 이동하면 활성화됩니다.
+#
+# [격리 원칙]
+#   - 기존 '투자히어로 EDTUnivers' 파이프라인·시크릿(`YOUTUBE_REFRESH_TOKEN`)을 절대 사용하지 않습니다.
+#   - 전용 시크릿 `RYAN_YOUTUBE_REFRESH_TOKEN` 만 사용합니다.
+#   - 기본값은 `live=false` (dry_run) 이며, live 실행 시 `privacyStatus=private` + 미래 `publish_at` 만 허용합니다.
+
+name: ryan-music-shorts
+
+"on":
+  workflow_dispatch:
+    inputs:
+      track:
+        description: "ryan_music/catalog.json 의 트랙 슬러그"
+        required: true
+        type: choice
+        default: recompile
+        options:
+          - rise_up_edt
+          - close_the_bell
+          - after_the_bell
+          - pan_ggan_nom
+          - jang_close
+          - palm_knows
+          - leverage_man
+          - four_shadows
+          - background_process
+          - recompile
+      publish_at:
+        description: "예약 공개 시각 (RFC3339 미래 시각, 예: 2027-01-08T12:30:00Z = 21:30 KST)"
+        required: false
+        type: string
+        default: ""
+      playlist_32m_url:
+        description: "설명란에 넣을 32분 플레이리스트 URL (선택)"
+        required: false
+        type: string
+        default: ""
+      title_override:
+        description: "제목 직접 지정 (비우면 catalog.json 기본 제목 사용)"
+        required: false
+        type: string
+        default: ""
+      reupload_tag:
+        description: "같은 공개일 재업로드가 필요할 때만 지정 (1~16자 영숫자/-/_)"
+        required: false
+        type: string
+        default: ""
+      live:
+        description: "true 면 실제 private+publishAt 예약 업로드, false 면 렌더링·검증만(dry_run)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ryan-music-shorts
+  cancel-in-progress: false
+
+jobs:
+  render-and-publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install FFmpeg and CJK fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fontconfig fonts-noto-cjk
+
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Restore RYAN RYU publish ledger cache
+        uses: actions/cache@v4
+        with:
+          path: artifacts/ryan_music/ledger.json
+          key: ryan-music-ledger-${{ github.run_id }}
+          restore-keys: |
+            ryan-music-ledger-
+
+      - name: Run Music-to-Shorts pipeline
+        env:
+          RYAN_YOUTUBE_CLIENT_ID: ${{ secrets.RYAN_YOUTUBE_CLIENT_ID }}
+          RYAN_YOUTUBE_CLIENT_SECRET: ${{ secrets.RYAN_YOUTUBE_CLIENT_SECRET }}
+          RYAN_YOUTUBE_REFRESH_TOKEN: ${{ secrets.RYAN_YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+        run: |
+          ARGS=(
+            --track "${{ inputs.track }}"
+            --output-dir "artifacts/ryan_music/renders"
+            --ledger-path "artifacts/ryan_music/ledger.json"
+          )
+          if [ -n "${{ inputs.publish_at }}" ]; then
+            ARGS+=(--publish-at "${{ inputs.publish_at }}")
+          fi
+          if [ -n "${{ inputs.playlist_32m_url }}" ]; then
+            ARGS+=(--playlist-32m-url "${{ inputs.playlist_32m_url }}")
+          fi
+          if [ -n "${{ inputs.title_override }}" ]; then
+            ARGS+=(--title "${{ inputs.title_override }}")
+          fi
+          if [ -n "${{ inputs.reupload_tag }}" ]; then
+            ARGS+=(--reupload-tag "${{ inputs.reupload_tag }}")
+          fi
+          if [ "${{ inputs.live }}" = "true" ]; then
+            ARGS+=(--live)
+          fi
+          python -m ryan_music.publish_shorts "${ARGS[@]}" | tee artifacts/ryan_music/publish_result.json
+
+      - name: Upload rendered MP4, QA frame, and ledger artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ryan-music-short-${{ inputs.track }}-${{ github.run_id }}
+          path: artifacts/ryan_music/
+          retention-days: 14

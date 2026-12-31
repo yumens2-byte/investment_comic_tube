@@ -1,0 +1,130 @@
+# RYAN RYU | EDT 세계관·음악 — 전용 YouTube Ops Bridge 워크플로
+#
+# [활성화 방법]
+#   저장소 관리자가 이 파일을 `.github/workflows/ryan_music_ops_bridge.yml` 로 이동하면 활성화됩니다.
+#
+# [격리 원칙]
+#   - 전용 시크릿 `RYAN_YOUTUBE_REFRESH_TOKEN` 만 사용합니다.
+#   - 기본값은 `dry_run=true` (쓰기 호출 0회)입니다.
+
+name: ryan-music-ops-bridge
+
+"on":
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "실행할 작업"
+        required: true
+        type: choice
+        default: probe
+        options:
+          - probe
+          - playlists
+          - add-to-playlist
+          - comment
+          - sync
+          - analytics
+      series:
+        description: "대상 재생목록 슬러그"
+        required: false
+        type: choice
+        default: shorts_ost
+        options:
+          - playlist_lofi
+          - shorts_ost
+          - season1_main
+          - lore_shorts
+          - recompile_dev
+      video_ids:
+        description: "영상 ID 목록 (쉼표 구분)"
+        required: false
+        type: string
+        default: ""
+      playlist_url:
+        description: "CTA 댓글에 넣을 재생목록 URL (선택)"
+        required: false
+        type: string
+        default: ""
+      comment_text:
+        description: "CTA 프리셋 대신 사용할 직접 댓글 문구 (선택)"
+        required: false
+        type: string
+        default: ""
+      with_comment:
+        description: "sync 실행 시 표준 CTA 댓글도 함께 작성"
+        required: false
+        type: boolean
+        default: false
+      days:
+        description: "analytics 조회 기간 (일, 기본 7)"
+        required: false
+        type: number
+        default: 7
+      dry_run:
+        description: "true 면 조회·검증만 수행 (쓰기 호출 0회)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ryan-music-ops-bridge
+  cancel-in-progress: false
+
+jobs:
+  ops:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run RYAN RYU Ops Bridge
+        env:
+          RYAN_YOUTUBE_CLIENT_ID: ${{ secrets.RYAN_YOUTUBE_CLIENT_ID }}
+          RYAN_YOUTUBE_CLIENT_SECRET: ${{ secrets.RYAN_YOUTUBE_CLIENT_SECRET }}
+          RYAN_YOUTUBE_REFRESH_TOKEN: ${{ secrets.RYAN_YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+        run: |
+          ARGS=(
+            --action "${{ inputs.action }}"
+            --series "${{ inputs.series }}"
+            --days "${{ inputs.days }}"
+            --report-out "artifacts/ryan_music/ops_${{ inputs.action }}.json"
+          )
+          if [ -n "${{ inputs.video_ids }}" ]; then
+            ARGS+=(--video-ids "${{ inputs.video_ids }}")
+          fi
+          if [ -n "${{ inputs.playlist_url }}" ]; then
+            ARGS+=(--playlist-url "${{ inputs.playlist_url }}")
+          fi
+          if [ -n "${{ inputs.comment_text }}" ]; then
+            ARGS+=(--comment-text "${{ inputs.comment_text }}")
+          fi
+          if [ "${{ inputs.with_comment }}" = "true" ]; then
+            ARGS+=(--with-comment)
+          fi
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          python -m ryan_music.ops_bridge "${ARGS[@]}"
+
+      - name: Upload Ops report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ryan-music-ops-${{ inputs.action }}-${{ github.run_id }}
+          path: artifacts/ryan_music/
+          retention-days: 14
